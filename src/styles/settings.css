@@ -247,3 +247,37 @@ html[data-theme="light"] .edge-handle { color: rgba(24, 24, 27, 0.5); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+
+/* The data panel stays closed until requested, even as new readings arrive. */
+#insights summary {
+  padding: 11px 12px; font-size: 12.5px; font-weight: 550; cursor: pointer;
+}
+#insights summary::marker { color: var(--text-3); }
+.health-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 12px; border-top: 1px solid var(--hair);
+}
+.health-row div { display: grid; gap: 3px; }
+.health-row div:last-child { text-align: right; }
+.health-row b, .health-row strong { font-size: 12px; font-weight: 550; }
+.health-row .attention { color: var(--c-warn); }
+.health-row span, #insights p { font-size: 11px; color: var(--text-2); }
+#insights p { line-height: 1.5; padding: 0 12px 11px; margin: 0; }
+#insights label { border-top: 1px solid var(--hair); }
+#weekly-history { padding: 0 12px 12px; }
+#history-window {
+  width: 100%; color: var(--text); background: var(--bg-solid);
+  padding: 6px; border-radius: 7px; border: 1px solid var(--hair); font-size: 12px;
+}
+#history-bars {
+  display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px;
+  font-size: 10px; text-align: center; font-variant-numeric: tabular-nums;
+}
+#history-bars b { font-weight: 550; }
+#history-bars span { color: var(--text-2); }
+.history-track {
+  position: relative; margin: 6px auto; height: 58px; width: 13px;
+  background: var(--track); border-radius: 4px; overflow: hidden;
+}
+.history-track i { position: absolute; inset: auto 0 0; background: var(--ink-bar); border-radius: 4px; }

@@ -91,6 +91,21 @@
           <span data-i18n="settings">Settings</span>
         </button>
         <div class="settings-body">
+          <details class="group" id="insights">
+            <summary data-i18n="insights">Data and trends</summary>
+            <div id="health"></div>
+            <label class="setting">
+              <span data-i18n="daily">Keep 7 days of daily lows</span>
+              <input type="checkbox" class="switch" id="save-daily">
+            </label>
+            <p data-i18n="dailyHint"></p>
+            <p id="daily-error" role="alert" data-i18n="dailyError" hidden></p>
+            <div id="weekly-history" hidden>
+              <label for="history-window" hidden data-i18n="historyWindow">Quota window</label>
+              <select id="history-window"></select>
+              <div id="history-bars"></div>
+            </div>
+          </details>
           <div class="group">
             <div class="setting">
               <span data-i18n="showAs">Show numbers as</span>
