@@ -4,7 +4,7 @@
 
 import {
   store, settings, LABEL, WEB_IDS, TILE_BG, TILE_IMG, inkFor, serviceColors, hasNumbers,
-  peakUsed, shown, headline, esc, sparkline, etaSeconds, fitWindow, invoke,
+  peakUsed, tightest, fmtAgo, shown, headline, esc, sparkline, etaSeconds, fitWindow, invoke,
   PREVIEW, setColor, resetColor, resetAllColors, windowTag, cycleWindow,
 } from "../state.js";
 import { t } from "../i18n.js";
@@ -77,7 +77,7 @@ function dockMark(id) {
 
 /** Under the squircle, on the tray: the trend line and the ETA, or nothing. */
 function dockTrend(s) {
-  const spark = sparkline(s.id, 30, 8);
+  const spark = sparkline(s, 30, 8);
   const eta = etaSeconds(s);
   if (!spark && eta == null) return "";
   const text = eta == null ? "" : `<span class="eta">${etaShort(eta)}</span>`;
@@ -96,13 +96,18 @@ function dockCell(s) {
   const w = live ? headline(s) : null;
   const value = live ? Math.max(0, Math.min(100, Math.round(shown(peakUsed(s))))) : 0;
   const tag = `<span class="tag-mode">${esc(dockLabel(s))}</span>`;
+  const risk = live && !s.stale && tightest(s);
+  const hiddenLow = risk && risk !== w && risk.usedPercent >= 100 - Number(settings.warning);
+  const notice = s.stale ? t("stale") : s.limitReached ? t("limitReached")
+    : hiddenLow ? (t("winShort")[risk.kind] || risk.kind) + " · " +
+      Math.round(100 - risk.usedPercent) + "% " + t("left") : "";
   const inner = live
     ? `<div class="mark">${dockMark(s.id)}</div>
        <div class="pct-line"><span class="num">${value}</span><span class="pct-sign">%</span>${tag}</div>
        <div class="bar"><i style="width:${value}%"></i></div>
-       <div class="reset${dockReset(w.resetsAt).length > 12 ? " long" : ""}" data-reset="${
-         w.resetsAt ?? ""
-       }" data-reset-fmt="timer">${esc(dockReset(w.resetsAt))}</div>`
+       ${s.stale ? `<div class="reset long" data-age="${s.fetchedAt}">${esc(fmtAgo(s.fetchedAt))}</div>`
+         : notice ? `<div class="reset long">${esc(notice)}</div>`
+         : `<div class="reset${dockReset(w.resetsAt).length > 12 ? " long" : ""}" data-reset="${w.resetsAt ?? ""}" data-reset-fmt="timer">${esc(dockReset(w.resetsAt))}</div>`}`
     : `<div class="mark">${dockMark(s.id)}</div>
        <div class="pct-line"><span class="num">--</span>${tag}</div>
        <div class="bar"><i style="width:0%"></i></div>
@@ -124,7 +129,7 @@ function dockCell(s) {
   // note says, so an unreachable, changed or expired service explains itself
   // here as it does in the popover.
   const title = s.note ? ` title="${esc(s.note)}"` : "";
-  return `<div class="cell${live ? "" : " off"}" data-id="${s.id}"${title}>
+  return `<div class="cell${s.stale ? " stale" : ""}${notice ? " caution" : ""}${live ? "" : " off"}" data-id="${s.id}"${title}>
     <div class="tile ${DOCK_TILE[s.id]}${live ? "" : " off"}"${a11y}>${inner}</div>
     <div class="micro">${winTag}${trend ? `<span class="micro-trend" title="${esc(dockTrendTitle(s))}">${trend}</span>` : ""}</div>
   </div>`;
@@ -151,6 +156,7 @@ function dockChipState(id) {
   const s = store.status.find((x) => x.id === id);
   // An answer this app cannot read is the one thing worth saying about the
   // service here: signing in again would not fix it.
+  if (s?.stale) return "stale";
   if (s && s.state === "changed") return "changed";
   if (store.webLogins.includes(id)) return "signed-in";
   return s && hasNumbers(s) ? "connected" : "not";
@@ -164,7 +170,8 @@ function renderDockChips() {
     .map((s) => {
       const st = dockChipState(s.id);
       const state =
-        st === "signed-in" ? t("signOut")
+        st === "stale" ? t("stale")
+        : st === "signed-in" ? t("signOut")
         : st === "connected" ? t("dockConnected")
         : st === "changed" ? t("changedShort")
         : t("notConnectedShort");

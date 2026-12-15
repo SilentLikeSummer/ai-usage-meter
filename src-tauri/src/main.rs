@@ -137,7 +137,7 @@ fn main() {
 
     let state = AppState {
         tray_mode: Mutex::new("icon".into()),
-        notify_enabled: AtomicBool::new(true),
+        notify_enabled: AtomicBool::new(false),
         notify_lang: Mutex::new("en".into()),
         ..Default::default()
     };

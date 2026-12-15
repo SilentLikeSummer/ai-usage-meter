@@ -10,7 +10,7 @@
 //! out says so even while the row shows the weekly one — and each is
 //! announced once per reset.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Percent still left at or below which a service warns once.
 pub const WARN_LEFT: f64 = 15.0;
@@ -51,9 +51,13 @@ pub fn is_zh(lang: &str) -> bool {
 
 /// Which tier a remaining percentage falls in, if any.
 pub fn tier_for_left(left: f64) -> Option<Tier> {
+    classify(left, WARN_LEFT)
+}
+
+fn classify(left: f64, warning: f64) -> Option<Tier> {
     if left <= CRIT_LEFT {
         Some(Tier::Critical)
-    } else if left <= WARN_LEFT {
+    } else if left <= warning {
         Some(Tier::Warning)
     } else {
         None
@@ -73,9 +77,46 @@ struct Key {
 #[derive(Default)]
 pub struct Alerts {
     seen: HashSet<Key>,
+    warning: Option<u8>,
+    recovery: bool,
+    waiting: HashMap<(String, &'static str), i64>,
 }
 
 impl Alerts {
+    pub fn configure(&mut self, warning: u8, recovery: bool) {
+        self.warning = match warning {
+            10 | 15 | 25 => Some(warning),
+            _ => None,
+        };
+        self.recovery = recovery;
+        if !recovery {
+            self.waiting.clear();
+        }
+    }
+
+    // Confirm a real rollover with a new reading. A timer alone cannot
+    // prove that an allowance is available again.
+    fn recovered(&mut self, r: &Reading, now: i64, lang: &str) -> Option<Alert> {
+        let key = (r.id.to_owned(), r.window);
+        let previous = self.waiting.remove(&key)?;
+        if now < previous || r.resets_at? <= now {
+            return None;
+        }
+        let name = window_name(r.window, lang);
+        let left = r.left;
+        Some(if is_zh(lang) {
+            Alert {
+                title: format!("{} 额度已恢复", r.label),
+                body: format!("{name}已重置，剩余 {left:.0}%"),
+            }
+        } else {
+            Alert {
+                title: format!("{} quota restored", r.label),
+                body: format!("{name} reset, {left:.0}% left"),
+            }
+        })
+    }
+
     /// The alerts this pass should show, and nothing more.
     ///
     /// One per service per [`Tier`] per reset window: a warning fires once,
@@ -99,13 +140,22 @@ impl Alerts {
             if r.resets_at.is_some_and(|at| at <= now) {
                 continue;
             }
-            let Some(tier) = tier_for_left(r.left) else {
+            let warning = self.warning.map_or(WARN_LEFT, f64::from);
+            let Some(tier) = classify(r.left, warning) else {
+                if let Some(alert) = self.recovered(r, now, lang) {
+                    out.push(alert);
+                }
                 // Above the line again (a fresh period, or a rollover we have
                 // no reset time for): re-arm this window.
                 self.seen
                     .retain(|k| !(k.id == r.id && k.window == r.window));
                 continue;
             };
+            if self.recovery {
+                if let Some(at) = r.resets_at {
+                    self.waiting.insert((r.id.to_owned(), r.window), at);
+                }
+            }
             let key = Key {
                 id: r.id.to_string(),
                 window: r.window,
@@ -132,6 +182,7 @@ impl Alerts {
     /// window they are in can speak once more.
     pub fn clear(&mut self) {
         self.seen.clear();
+        self.waiting.clear();
     }
 }
 
@@ -273,6 +324,33 @@ mod tests {
             left,
             resets_at,
         }
+    }
+
+    #[test]
+    fn opted_in_recovery_waits_for_a_confirmed_reset() {
+        let mut alerts = Alerts::default();
+        alerts.configure(25, true);
+        let low = reading("codex", "session", 20.0, Some(500));
+        let fresh = reading("codex", "session", 95.0, Some(800));
+        assert_eq!(alerts.due(100, &[low], ZH).len(), 1);
+        assert!(alerts.due(501, &[low], ZH).is_empty());
+        let restored = alerts.due(510, &[fresh], ZH);
+        assert_eq!(restored.len(), 1);
+        assert!(restored[0].title.contains("已恢复"));
+        assert!(alerts.due(520, &[fresh], ZH).is_empty());
+    }
+
+    #[test]
+    fn no_recovery_without_opt_in_or_after_disabling_notifications() {
+        let mut alerts = Alerts::default();
+        let low = reading("codex", "session", 4.0, Some(500));
+        let fresh = reading("codex", "session", 95.0, Some(800));
+        alerts.due(100, &[low], EN);
+        assert!(alerts.due(510, &[fresh], EN).is_empty());
+        alerts.configure(10, true);
+        alerts.due(200, &[low], EN);
+        alerts.clear();
+        assert!(alerts.due(510, &[fresh], EN).is_empty());
     }
 
     #[test]

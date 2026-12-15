@@ -71,7 +71,21 @@ function renderAccounts() {
 // -------------------------------------------------------- settings bindings
 
 function bindSettings() {
-  // Settings controls.
+  const notify = document.getElementById("notify");
+  const recovery = document.getElementById("recovery");
+  function syncNotifications() {
+    recovery.disabled = !settings.notify;
+    document.querySelectorAll('[data-setting="warning"] button').forEach(b => b.disabled = !settings.notify);
+    if (!PREVIEW) invoke("set_notify_enabled", {
+      enabled: settings.notify, warning: Number(settings.warning), recovery: settings.recovery,
+    }).catch(() => {});
+  }
+  recovery.checked = settings.recovery;
+  recovery.addEventListener("change", () => {
+    settings.recovery = recovery.checked;
+    localStorage.setItem("recovery", settings.recovery ? "1" : "0");
+    syncNotifications();
+  });
   document.querySelectorAll(".seg[data-setting]").forEach((seg) =>
     seg.addEventListener("click", (e) => {
       const b = e.target.closest("button");
@@ -90,6 +104,7 @@ function bindSettings() {
         settings[key] = b.dataset.value;
         localStorage.setItem(key, settings[key]);
       }
+      if (key === "warning") syncNotifications();
       if (key === "tray") invoke("set_tray_mode", { mode: settings.tray }).catch(() => {});
       // A new Antigravity source is asked straight away, not at the next poll.
       if (key === "agSource" && !PREVIEW)
@@ -111,14 +126,13 @@ function bindSettings() {
     invoke("set_autostart", { enabled: auto.checked }).then((v) => (auto.checked = !!v)).catch(() => (auto.checked = !auto.checked));
   });
 
-  const notify = document.getElementById("notify");
   notify.checked = settings.notify;
   notify.addEventListener("change", () => {
     settings.notify = notify.checked;
     localStorage.setItem("notify", settings.notify ? "1" : "0");
-    if (!PREVIEW) invoke("set_notify_enabled", { enabled: settings.notify }).catch(() => {});
+    syncNotifications();
   });
-  if (!PREVIEW) invoke("set_notify_enabled", { enabled: settings.notify }).catch(() => {});
+  syncNotifications();
 
   const renew = document.getElementById("gemini-renew");
   renew.checked = settings.geminiRenew;

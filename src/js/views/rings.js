@@ -3,7 +3,7 @@
 
 import {
   store, settings, ORDER, WEB_IDS, accent, tileGlyph, hasNumbers, peakUsed,
-  shown, headline, fmtAbs, fmtReset, fmtDur, fmtAgo, esc, withCode,
+  tightest, shown, headline, fmtAbs, fmtReset, fmtDur, fmtAgo, esc, withCode,
   sparkline, etaSeconds, etaText, windowTag,
 } from "../state.js";
 import { getUpdate } from "../update.js";
@@ -35,7 +35,7 @@ function etaCompact(secs) {
 function trendHtml(s) {
   if (!hasNumbers(s)) return "";
   const eta = etaSeconds(s);
-  const spark = sparkline(s.id);
+  const spark = sparkline(s);
   if (!spark && eta == null) return "";
   // Compact (`~1h42m`, as under a Dock tile) so the window tag fits beside it;
   // the sentence form stays in the tooltip.
@@ -54,7 +54,7 @@ function ringIds() {
   // Before the first reading, keep the usual three slots so the hero has its
   // shape while it loads.
   if (!store.status.length) return RING_FALLBACK.slice(0, RING_RADII.length);
-  const left = (s) => 100 - peakUsed(s);
+  const left = (s) => s.stale ? 101 : 100 - tightest(s).usedPercent;
   const live = store.status
     .filter(hasNumbers)
     .slice()
@@ -100,11 +100,13 @@ function renderRings() {
     const s = store.status.find((x) => x.id === id);
     const c = 2 * Math.PI * r;
     if (!s || !hasNumbers(s)) {
+      arc.style.opacity = "";
       arc.classList.add("off");
       arc.style.strokeDashoffset = c;
       continue;
     }
-    const frac = shown(peakUsed(s)) / 100;
+    arc.style.opacity = s.stale ? "0.32" : "";
+    const frac = shown(tightest(s).usedPercent) / 100;
     arc.classList.remove("off");
     // Never draw a bare dot: keep a minimum sweep when anything is left.
     const sweep = frac <= 0 ? 0 : Math.max(frac, 0.025);
@@ -115,11 +117,16 @@ function renderRings() {
 function renderHero() {
   const el = document.getElementById("hero-copy");
   const hero = document.getElementById("hero");
-  const live = store.status.filter(hasNumbers);
+  const live = store.status.filter(s => hasNumbers(s) && !s.stale);
   hero.classList.toggle("hero-empty", !live.length);
 
   if (!store.status.length) {
     el.innerHTML = `<div class="eyebrow">&nbsp;</div><div class="shimmer" style="width:120px;height:30px;margin:8px 0"></div><div class="hero-line">${esc(t("loading"))}</div>`;
+    return;
+  }
+  if (!live.length && store.status.some(hasNumbers)) {
+    el.innerHTML = `<div class="eyebrow stale-tag">${esc(t("stale"))}</div>
+      <div class="hero-num">—</div><div class="hero-line">${esc(t("waiting"))}</div>`;
     return;
   }
   if (!live.length) {
@@ -129,11 +136,14 @@ function renderHero() {
     return;
   }
   // The binding constraint is the service with the most used.
-  const top = live.reduce((a, b) => (peakUsed(b) > peakUsed(a) ? b : a));
-  const used = peakUsed(top);
+  // A pinned row changes what we display in that row, never the overall risk.
+  const top = live.find(s => s.limitReached) ||
+    live.reduce((a, b) => tightest(b).usedPercent > tightest(a).usedPercent ? b : a);
+  const w = tightest(top);
+  const used = w.usedPercent;
   const value = shown(used);
-  const eyebrow = used < 50 && settings.mode === "left" ? t("allClear") : settings.mode === "used" ? t("busiest") : t("tightest");
-  const w = headline(top);
+  const partial = store.status.some(s => s.stale || ["expired", "unavailable", "changed"].includes(s.state));
+  const eyebrow = top.limitReached ? t("limitReached") : !partial && used < 50 && settings.mode === "left" ? t("allClear") : settings.mode === "used" ? t("busiest") : t("tightest");
   el.innerHTML = `<div class="eyebrow">${esc(eyebrow)}</div>
     <div class="hero-num">${value.toFixed(0)}<small>%</small></div>
     <div class="hero-line"><b>${esc(top.label)}</b> · ${esc(t("win")[w.kind] || "")} ·
@@ -170,7 +180,7 @@ function serviceRow(s) {
   const left = used == null ? null : 100 - used;
   const cls = ["svc", s.id];
   if (!live) cls.push("muted");
-  if (left != null && left <= 15) cls.push("low");
+  if (left != null && left <= Number(settings.warning)) cls.push("low");
   if ((left != null && left <= 2) || (live && s.limitReached)) cls.push("out");
 
   const value = live
@@ -197,7 +207,7 @@ function serviceRow(s) {
       .join("")}</div>`;
     if (s.limitReached)
       body += `<div class="svc-msg"><span class="dot warn"></span><span class="stale-tag">${esc(t("limitReached"))}</span></div>`;
-    if (s.stale) body += `<div class="svc-msg"><span class="dot warn"></span><span class="stale-tag">${esc(t("stale"))}</span></div>`;
+    if (s.stale) body += `<div class="svc-msg"><span class="dot warn"></span><span class="stale-tag">${esc(t("stale"))} · <span data-age="${s.fetchedAt}">${esc(fmtAgo(s.fetchedAt))}</span></span></div>`;
     else if (s.source === "session")
       body += `<div class="svc-msg"><span class="dot"></span><span data-ago="${s.fetchedAt}">${esc(t("fromSession")(fmtAgo(s.fetchedAt)))}</span></div>`;
     else if (s.source === "gemini_cli")

@@ -40,7 +40,8 @@ let refreshing = false;
 function setStatus(next) {
   if (!Array.isArray(next) || !next.length) return;
   store.status = next;
-  store.lastUpdate = Date.now();
+  store.lastUpdate = Math.max(0, ...next.filter(s => !s.stale && s.windows?.length)
+    .map(s => Number(s.fetchedAt) * 1000 || 0));
   recordHistory(next);
   render();
 }
@@ -93,6 +94,9 @@ function tick() {
   });
   document.querySelectorAll("[data-ago]").forEach((el) => {
     el.textContent = t("fromSession")(fmtAgo(parseFloat(el.dataset.ago)));
+  });
+  document.querySelectorAll("[data-age]").forEach(el => {
+    el.textContent = fmtAgo(Number(el.dataset.age));
   });
   paintUpdate();
   const up = document.getElementById("updated");
@@ -311,6 +315,7 @@ async function boot() {
   invoke("set_tray_mode", { mode: settings.tray }).catch(() => {});
   invoke("set_antigravity_source", { source: settings.agSource }).catch(() => {});
   invoke("set_gemini_renewal", { enabled: settings.geminiRenew }).catch(() => {});
+  invoke("set_codex_renewal", { enabled: settings.codexRenew }).catch(() => {});
   syncWindowPicks();
   syncLang();
   TAURI.event.listen("usage", (e) => setStatus(e.payload));
