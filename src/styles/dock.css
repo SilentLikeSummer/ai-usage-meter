@@ -425,3 +425,6 @@ html[data-theme="light"] .panel[data-view="dock"]:not(.settings-open) {
 .view-dock .cb-foot button.on {
   color: var(--dock-ink); background: var(--dock-raise-hover); border-color: var(--dock-hair-2);
 }
+
+.view-dock .cell.stale .tile { filter: saturate(.32); opacity: .78; }
+.view-dock .cell.caution .tile { outline: 2px solid var(--c-warn); outline-offset: 2px; }

@@ -26,11 +26,18 @@ pub(crate) fn get_status(state: State<AppState>) -> Vec<ServiceStatus> {
 /// The "Low-quota alerts" switch. Turning it back on re-arms the window the
 /// user is in, so the next low reading speaks once more.
 #[tauri::command]
-pub(crate) fn set_notify_enabled(state: State<AppState>, enabled: bool) {
+pub(crate) fn set_notify_enabled(
+    state: State<AppState>,
+    enabled: bool,
+    warning: u8,
+    recovery: bool,
+) {
+    let mut alerts = lock(&state.alerts);
     let was = state.notify_enabled.swap(enabled, Ordering::Relaxed);
-    if enabled && !was {
-        lock(&state.alerts).clear();
+    if was != enabled {
+        alerts.clear();
     }
+    alerts.configure(warning, recovery);
 }
 
 /// "zh" or "en" — anything Chinese-looking becomes "zh", the rest "en".

@@ -124,6 +124,8 @@ const settings = {
   opacity: normalizeOpacity(localStorage.getItem("opacity")),
   // On unless the user turned it off; the tray has to know before the UI opens.
   notify: localStorage.getItem("notify") !== "0",
+  recovery: localStorage.getItem("recovery") === "1",
+  warning: ["10", "15", "25"].includes(localStorage.getItem("warning")) ? localStorage.getItem("warning") : "15",
   hideDisconnected: localStorage.getItem("hide-disconnected") === "1",
   // Dragging the window to a screen edge tucks it there; on by default.
   edgeTuck: localStorage.getItem("edge-hide") !== "0",
@@ -201,27 +203,27 @@ function applyOpacity() {
 
 // ------------------------------------------------------- usage history
 //
-// Rows can say which way a number is going instead of only where it is: a few
-// samples per service, kept in `localStorage` as `{ t: ms, left: percent }`,
-// cost nothing and make a burn rate possible. Nothing leaves the machine.
+// Key samples by service and window. A reset starts a fresh series. Legacy
+// service-only samples cannot be attributed to any one window reliably.
 const HISTORY_KEY = "usageHistory";
-const HISTORY_MAX = 24; // entries per service
-const HISTORY_SPAN_MS = 6 * 3600e3; // nothing older than six hours
-const HISTORY_GAP_MS = 60e3; // at most one sample a minute…
-const BURN_SPAN_MS = 5 * 60e3; // …and at least five minutes to judge a slope
+const HISTORY_MAX = 24;
+const HISTORY_SPAN_MS = 6 * 3600e3;
+const BURN_SPAN_MS = 5 * 60e3;
+const historyKey = (s, w) => s.id + "/" + w.kind;
 
 function loadHistory() {
   try {
     const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || "{}");
-    return raw && typeof raw === "object" ? raw : {};
+    return Object.fromEntries(Object.entries(raw).filter(([key, series]) =>
+      key.includes("/") && Array.isArray(series?.points) &&
+      series.points.every(p => Number.isFinite(p?.t) && Number.isFinite(p.left))
+    ));
   } catch (_) {
     return {};
   }
 }
 
 let history = loadHistory();
-// Preview mode seeds a plausible history once; recording over it would flatten
-// the demo numbers while a screenshot is being taken.
 let demoHistory = false;
 
 function saveHistory() {
@@ -230,32 +232,57 @@ function saveHistory() {
   } catch (_) {}
 }
 
-/** What a row is about to show as "left": the tightest window. */
 function leftPercent(s) {
   return hasNumbers(s) ? Math.max(0, 100 - peakUsed(s)) : null;
 }
 
-/** Keep the history current: a sample when a number changed, or once a minute. */
 function recordHistory(next, now = Date.now()) {
   if (demoHistory) return;
+  const cutoff = now - HISTORY_SPAN_MS;
+  for (const [key, series] of Object.entries(history)) {
+    series.points = series.points.filter(p => p.t >= cutoff && p.t <= now);
+    if (!series.points.length || (series.reset && series.reset * 1000 <= now)) delete history[key];
+  }
   for (const s of next) {
-    const left = leftPercent(s);
-    if (left == null) continue;
-    const value = Math.round(left * 10) / 10;
-    const list = history[s.id] || (history[s.id] = []);
-    const last = list[list.length - 1];
-    if (last && last.left === value && now - last.t < HISTORY_GAP_MS) continue;
-    list.push({ t: now, left: value });
-    const cutoff = now - HISTORY_SPAN_MS;
-    while (list.length > HISTORY_MAX) list.shift();
-    while (list.length > 2 && list[0].t < cutoff) list.shift();
+    if (!hasNumbers(s) || s.stale || s.state === "mock") continue;
+    // A cached broadcast is not a new observation.
+    const t = s.fetchedAt * 1000;
+    if (!Number.isFinite(t) || t < cutoff || t > now + 60000) continue;
+    for (const w of s.windows) {
+      const reset = w.resetsAt ?? null;
+      if (reset && reset * 1000 <= now) continue;
+      const key = historyKey(s, w);
+      const left = Math.max(0, Math.min(100, Math.round((100 - w.usedPercent) * 10) / 10));
+      if (!Number.isFinite(left)) continue;
+      let series = history[key];
+      const last = series?.points.at(-1);
+      if (last && t <= last.t) continue;
+      // An increased balance can signal a rollover even without a reset time.
+      if (!series || !samePeriod(series.reset, reset) || left > last?.left) {
+        series = history[key] = { reset, points: [] };
+      }
+      series.points.push({ t, left });
+      if (series.points.length > HISTORY_MAX) series.points.shift();
+    }
   }
   saveHistory();
 }
 
-/** Percent per hour a service is losing, or null when the samples can't say. */
-function burnRate(id) {
-  const list = history[id] || [];
+// Providers returning a relative countdown can drift a few seconds per poll.
+function samePeriod(a, b) {
+  return a === b || (a != null && b != null && Math.abs(a - b) <= 60);
+}
+
+function samples(s, w = headline(s)) {
+  if (s.stale) return [];
+  const series = history[historyKey(s, w)];
+  if (!series || !samePeriod(series.reset, w.resetsAt ?? null)) return [];
+  if (series.reset && series.reset * 1000 <= Date.now()) return [];
+  return series.points.filter(p => p.t >= Date.now() - HISTORY_SPAN_MS);
+}
+
+function burnRate(s) {
+  const list = samples(s);
   if (list.length < 2) return null;
   const first = list[0];
   const last = list[list.length - 1];
@@ -271,7 +298,8 @@ function burnRate(id) {
  * the right answer for a quiet service.
  */
 function etaSeconds(s) {
-  const rate = burnRate(s.id);
+  if (!hasNumbers(s) || s.stale || s.limitReached) return null;
+  const rate = burnRate(s);
   const left = leftPercent(s);
   if (!rate || left == null || left <= 0) return null;
   const secs = (left / rate) * 3600;
@@ -293,8 +321,8 @@ const SPARK_W = 36;
 const SPARK_H = 12;
 
 /** A 36×12 SVG of the last samples, or "" when there is nothing to draw. */
-function sparkline(id, w = SPARK_W, h = SPARK_H) {
-  const list = (history[id] || []).slice(-12);
+function sparkline(s, w = SPARK_W, h = SPARK_H) {
+  const list = samples(s).slice(-12);
   if (list.length < 2) return "";
   const values = list.map((p) => p.left);
   const min = Math.min(...values);
@@ -319,13 +347,14 @@ function seedDemoHistory(kind) {
     const rate = BURN[s.id];
     if (!hasNumbers(s) || !rate) continue;
     const left = 100 - peakUsed(s);
-    history[s.id] = Array.from({ length: 10 }, (_, i) => {
+    const points = Array.from({ length: 10 }, (_, i) => {
       const ago = (9 - i) * 5; // minutes before now, oldest first
       return { t: now - ago * 60e3, left: Math.round((left + (rate * ago) / 60) * 10) / 10 };
     });
+    const w = headline(s);
+    history[historyKey(s, w)] = { reset: w.resetsAt, points };
   }
   demoHistory = true;
-  saveHistory();
 }
 
 function demoStatus(kind) {
@@ -585,7 +614,7 @@ export {
   invoke, fitWindow, demoStatus, cap, hasNumbers, peakUsed, shown, headline,
   tightest, cycleWindow, syncWindowPicks, windowTag, AG_SOURCES,
   fmtDur, fmtReset, fmtAbs, esc, withCode, fmtAgo,
-  loadHistory, saveHistory, recordHistory, leftPercent, burnRate, etaSeconds,
+  loadHistory, saveHistory, recordHistory, leftPercent, burnRate, etaSeconds, samples,
   etaText, sparkline, seedDemoHistory,
   serviceColors, effectiveColor, inkFor, applyColors, setColor, resetColor,
   resetAllColors, syncTrayColors,

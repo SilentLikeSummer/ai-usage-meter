@@ -351,7 +351,8 @@ const TAURI_STUB = `(() => {
   window.__TAURI_EVENTS__ = events;
   window.__TAURI__ = {
     core: {
-      invoke: async (cmd) => {
+      invoke: async (cmd, args) => {
+        (window.__CALLS__ ||= []).push({ cmd, args });
         if (cmd === "app_info") return { version: "0.8.1", platform: "linux", wayland: false };
         if (cmd === "get_status") return [];
         if (cmd === "edge_state") return { edge: "none", hidden: false };
@@ -645,5 +646,67 @@ test.describe("the window tag picks which window a service shows", () => {
     await seg.locator('[data-value="gemini_cli"]').click();
     await expect(seg.locator("button.on")).toHaveAttribute("data-value", "gemini_cli");
     expect(await page.evaluate(() => localStorage.getItem("agSource"))).toBe("gemini_cli");
+  });
+});
+
+test.describe("quota reliability", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(TAURI_STUB);
+    await page.goto(url("/?lang=zh"));
+    await page.waitForFunction(() => window.__TAURI_EVENTS__?.usage?.length);
+  });
+
+  function reading(used, minutes = 0, stale = false, reset = 7200) {
+    return [{
+      id: "codex", label: "ChatGPT", state: "connected", stale,
+      fetchedAt: NOW / 1000 - minutes * 60,
+      windows: [
+        { kind: "session", usedPercent: used, resetsAt: NOW / 1000 + reset },
+        { kind: "weekly", usedPercent: 10, resetsAt: NOW / 1000 + 86400 },
+      ],
+    }];
+  }
+
+  test("pinning a quiet week cannot hide the binding limit or borrow its ETA", async ({ page }) => {
+    expect(await emit(page, "usage", reading(20, 30))).toBeNull();
+    expect(await emit(page, "usage", reading(40, 1))).toBeNull();
+    const row = page.locator(".svc.codex");
+    await expect(row.locator(".eta")).toHaveCount(1);
+    await row.locator(".win-tag").click();
+    await row.locator(".win-tag").click();
+    await expect(row.locator(".eta")).toHaveCount(0);
+    expect(await emit(page, "usage", reading(99))).toBeNull();
+    await expect(row.locator(".svc-value")).toContainText("90%");
+    await expect(page.locator(".hero-num")).toHaveText("1%");
+    await expect(page.locator("#hero-copy")).not.toContainText("额度充足");
+    await expect(page.locator(".cell.caution .reset")).toContainText("1%");
+  });
+
+  test("cached, stale and rolled-over readings do not feed a forecast", async ({ page }) => {
+    const count = () => page.evaluate(() => JSON.parse(localStorage.usageHistory)["codex/session"].points.length);
+    await emit(page, "usage", reading(20, 30));
+    await emit(page, "usage", reading(20, 30));
+    expect(await count()).toBe(1);
+    await emit(page, "usage", reading(40, 20, true));
+    expect(await count()).toBe(1);
+    await expect(page.locator("#dock .stale [data-age]")).toContainText("20");
+    await expect(page.locator("#dock-logins")).toContainText("上次读数");
+    await expect(page.locator(".hero-num")).toHaveText("—");
+    await emit(page, "usage", reading(50, 0, false, 18000));
+    expect(await count()).toBe(1);
+    await expect(page.locator(".eta")).toHaveCount(0);
+  });
+
+  test("restart restores Codex renewal and alert preferences", async ({ page }) => {
+    await page.click("#settings-btn");
+    await page.locator("#codex-renew").check();
+    await page.locator("#recovery").check();
+    await page.click('[data-setting="warning"] [data-value="25"]');
+    await page.reload();
+    await page.waitForFunction(() => window.__TAURI_EVENTS__?.usage?.length);
+    expect(await page.evaluate(() => window.__CALLS__)).toEqual(expect.arrayContaining([
+      { cmd: "set_codex_renewal", args: { enabled: true } },
+      { cmd: "set_notify_enabled", args: { enabled: true, warning: 25, recovery: true } },
+    ]));
   });
 });
