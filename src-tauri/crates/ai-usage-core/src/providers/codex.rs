@@ -491,22 +491,21 @@ fn parse_codex_session_line(v: &serde_json::Value, now: i64) -> Option<ServiceSt
         return None;
     }
     let mut windows = Vec::new();
+    let mut rolled_over = false;
     for (key, fallback) in [("primary", "session"), ("secondary", "weekly")] {
         let Some(w) = rl.get(key).filter(|w| w.is_object()) else {
             continue;
         };
-        let Some(mut used) = as_f64(w.get("used_percent")) else {
+        let Some(used) = as_f64(w.get("used_percent")) else {
             continue;
         };
         let secs = as_f64(w.get("window_minutes")).map(|m| (m * 60.0) as i64);
-        let mut resets_at = as_timestamp(w.get("resets_at"))
+        let resets_at = as_timestamp(w.get("resets_at"))
             .or_else(|| as_f64(w.get("resets_in_seconds")).map(|s| at + s as i64));
-        if let Some(r) = resets_at {
-            if r <= now {
-                // The window rolled over since this event: nothing used yet.
-                used = 0.0;
-                resets_at = None;
-            }
+        // A session log describes the previous window. It cannot confirm
+        // how much has been spent since the reset, even on another device.
+        if resets_at.is_some_and(|r| r <= now) {
+            rolled_over = true;
         }
         windows.push(UsageWindow {
             kind: codex_kind(secs, resets_at.map(|r| r - now), fallback),
@@ -532,7 +531,7 @@ fn parse_codex_session_line(v: &serde_json::Value, now: i64) -> Option<ServiceSt
         windows,
         note: Some("From your latest Codex session.".into()),
         fetched_at: at,
-        stale: age > SESSION_STALE_SECS,
+        stale: rolled_over || age > SESSION_STALE_SECS,
         source: "session",
         limit_reached: codex_limit_reached(rl),
     })
@@ -651,10 +650,11 @@ mod tests {
         assert_eq!(st.plan.as_deref(), Some("Plus"));
         assert_eq!(st.windows[0].kind, "session");
         assert_eq!(st.windows[0].used_percent, 37.0);
-        // secondary already reset -> counted as unused
+        // Preserve the last observation without claiming a fresh allowance.
+        assert!(st.stale);
         assert_eq!(st.windows[1].kind, "weekly");
-        assert_eq!(st.windows[1].used_percent, 0.0);
-        assert_eq!(st.windows[1].resets_at, None);
+        assert_eq!(st.windows[1].used_percent, 12.5);
+        assert_eq!(st.windows[1].resets_at, Some(1000));
         assert_eq!(
             st.fetched_at,
             parse_rfc3339("2026-11-20T06:00:00Z").unwrap()

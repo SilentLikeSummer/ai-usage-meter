@@ -7,6 +7,7 @@ import {
   recordHistory, seedDemoHistory, applyColors, applyTheme, THEMES, fmtReset, fmtDur, fmtAgo,
   normalizeOpacity, applyOpacity, fitWindow, cycleWindow, syncWindowPicks,
 } from "./js/state.js";
+import { bindInsights, recordDaily, renderInsights } from "./js/views/insights.js";
 import { STRINGS, lang, t, syncLang } from "./js/i18n.js";
 import { applyShortcut, paintShortcutSeg, showShortcutState } from "./js/shortcut.js";
 import {
@@ -43,6 +44,7 @@ function setStatus(next) {
   store.lastUpdate = Math.max(0, ...next.filter(s => !s.stale && s.windows?.length)
     .map(s => Number(s.fetchedAt) * 1000 || 0));
   recordHistory(next);
+  recordDaily(next);
   render();
 }
 
@@ -72,6 +74,7 @@ function openUrl(url) {
 }
 
 function render() {
+  renderInsights();
   renderHero();
   syncRings();
   renderRings();
@@ -232,6 +235,7 @@ async function boot() {
   applyView();
 
   bindSettings();
+  bindInsights();
   bindDock();
   bindColorRows();
   bindAccounts();

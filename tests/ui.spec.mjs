@@ -658,7 +658,7 @@ test.describe("quota reliability", () => {
 
   function reading(used, minutes = 0, stale = false, reset = 7200) {
     return [{
-      id: "codex", label: "ChatGPT", state: "connected", stale,
+      id: "codex", label: "ChatGPT", state: "connected", source: "session", stale,
       fetchedAt: NOW / 1000 - minutes * 60,
       windows: [
         { kind: "session", usedPercent: used, resetsAt: NOW / 1000 + reset },
@@ -708,5 +708,34 @@ test.describe("quota reliability", () => {
       { cmd: "set_codex_renewal", args: { enabled: true } },
       { cmd: "set_notify_enabled", args: { enabled: true, warning: 25, recovery: true } },
     ]));
+  });
+
+  test("daily lows are opt-in, scoped by window and deleted on opt-out", async ({ page }) => {
+    expect(await emit(page, "usage", reading(40))).toBeNull();
+    await page.click("#settings-btn");
+    await page.click("#insights summary");
+    await expect(page.locator("#health")).toContainText("本地会话记录");
+    const toggle = page.locator("#save-daily");
+    const bars = page.locator("#history-bars b");
+    const stored = () => page.evaluate(() => localStorage.getItem("quotaDailyMinima"));
+    await expect(toggle).not.toBeChecked();
+    expect(await stored()).toBeNull();
+    await toggle.check();
+    await expect(bars).toHaveCount(7);
+    await expect(bars.first()).toHaveText("—");
+    await expect(bars.last()).toHaveText("60%");
+    expect(await emit(page, "usage", reading(99, 0, true))).toBeNull();
+    await expect(bars.last()).toHaveText("60%");
+    expect(await emit(page, "usage", reading(55))).toBeNull();
+    expect(await emit(page, "usage", reading(15))).toBeNull();
+    await expect(bars.last()).toHaveText("45%");
+    await page.selectOption("#history-window", "codex/weekly");
+    await expect(bars.last()).toHaveText("90%");
+    expect(Object.values(JSON.parse(await stored()))).toEqual([
+      { "codex/session": 45, "codex/weekly": 90 },
+    ]);
+    await toggle.uncheck();
+    await expect(page.locator("#weekly-history")).toBeHidden();
+    expect(await stored()).toBeNull();
   });
 });

@@ -124,6 +124,7 @@ const settings = {
   opacity: normalizeOpacity(localStorage.getItem("opacity")),
   // On unless the user turned it off; the tray has to know before the UI opens.
   notify: localStorage.getItem("notify") !== "0",
+  daily: localStorage.getItem("saveDaily") === "1",
   recovery: localStorage.getItem("recovery") === "1",
   warning: ["10", "15", "25"].includes(localStorage.getItem("warning")) ? localStorage.getItem("warning") : "15",
   hideDisconnected: localStorage.getItem("hide-disconnected") === "1",
