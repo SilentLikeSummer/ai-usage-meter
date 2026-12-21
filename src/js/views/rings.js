@@ -2,7 +2,7 @@
 // beside it, and the per-service rows with their windows and countdowns.
 
 import {
-  store, settings, ORDER, AG_SLOTS, ALL_IDS, brand, WEB_IDS, accent, tileGlyph, hasNumbers, peakUsed,
+  store, settings, enabledIds, AG_SLOTS, brand, WEB_IDS, accent, tileGlyph, hasNumbers, peakUsed,
   tightest, shown, headline, fmtAbs, fmtReset, fmtDur, fmtAgo, esc, withCode,
   sparkline, etaSeconds, etaText, windowTag,
 } from "../state.js";
@@ -53,7 +53,7 @@ function trendHtml(s) {
 function ringIds() {
   // Before the first reading, keep the usual three slots so the hero has its
   // shape while it loads.
-  if (!store.status.length) return RING_FALLBACK.slice(0, RING_RADII.length);
+  if (!store.status.length) return enabledIds().slice(0, RING_RADII.length);
   const left = (s) => s.stale ? 101 : 100 - tightest(s).usedPercent;
   const rows = visibleRows();
   const live = rows
@@ -125,6 +125,13 @@ function renderHero() {
   const rows = visibleRows();
   const live = rows.filter(s => hasNumbers(s) && !s.stale);
   hero.classList.toggle("hero-empty", !live.length);
+  const off = !enabledIds().length;
+  document.getElementById("rings").toggleAttribute("hidden", off);
+  if (off) {
+    el.innerHTML = `<div class="hero-num">${esc(t(store.disabledServices ? "noServices" : "serviceUnavailable"))}</div>
+      <div class="hero-line">${esc(t(store.disabledServices ? "chooseServices" : "serviceLoadError"))}</div>`;
+    return;
+  }
 
   if (!store.status.length) {
     el.innerHTML = `<div class="eyebrow">&nbsp;</div><div class="shimmer" style="width:120px;height:30px;margin:8px 0"></div><div class="hero-line">${esc(t("loading"))}</div>`;
@@ -248,7 +255,7 @@ function serviceRow(s) {
 }
 
 function visibleRows() {
-  const rows = ALL_IDS.map((id) => store.status.find((s) => s.id === id)).filter(Boolean);
+  const rows = enabledIds().map((id) => store.status.find((s) => s.id === id)).filter(Boolean);
   if (!settings.hideDisconnected) return rows;
   // Keep temporary failures visible. The settings view retains every
   // provider so hidden accounts can still be reconnected.
@@ -258,8 +265,8 @@ function visibleRows() {
 function renderServices() {
   const ul = document.getElementById("services");
   if (!store.status.length) {
-    ul.innerHTML = ORDER.map(
-      (id) => `<li class="svc skeleton"><div class="svc-head"><span class="tile ${id}">${tileGlyph(id)}</span>
+    ul.innerHTML = enabledIds().map(
+      (id) => `<li class="svc skeleton"><div class="svc-head"><span class="tile ${brand(id)}">${tileGlyph(id)}</span>
         <span class="shimmer" style="width:90px"></span></div>
         <div class="windows"><div class="shimmer" style="width:100%;height:4px"></div></div></li>`
     ).join("");

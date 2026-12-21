@@ -267,45 +267,58 @@ fn report_site(label: &str, url: &Url) -> Option<&'static Site> {
     Some(s)
 }
 
-fn handle_report(app: &AppHandle, label: &str, url: &Url) {
+// A worker from before a disable/enable cycle cannot speak for the new one.
+fn current(state: &AppState, id: &str, generation: u64) -> bool {
+    state.services.generation(id) == Some(generation) && lock(&state.web_logins).contains(id)
+}
+
+fn handle_report(app: &AppHandle, label: &str, url: &Url, generation: u64) {
     let Some(site) = report_site(label, url) else {
         return;
     };
-    let state = app.state::<AppState>();
-    if !lock(&state.web_logins).contains(site.id) {
-        // Signed out while the page was answering: drop its report rather than
-        // bring a row back for an account the user just left.
-        return;
-    }
     let data = url
         .query_pairs()
         .find(|(k, _)| k == "d")
         .map(|(_, v)| v.into_owned())
         .unwrap_or_default();
     let report: serde_json::Value = serde_json::from_str(&data).unwrap_or(serde_json::Value::Null);
+    if !store_report(&app.state::<AppState>(), site, generation, &report) {
+        return;
+    }
+    crate::poller::apply_web_results(app);
+    close_worker_after_report(app, site.id, generation);
+}
+
+fn store_report(
+    state: &AppState,
+    site: &Site,
+    generation: u64,
+    report: &serde_json::Value,
+) -> bool {
+    // Check under the same lock pause uses to remove a reading. A late
+    // response cannot repopulate either the row or the Cloudflare retry.
+    let mut web = lock(&state.web);
+    if !current(state, site.id, generation) {
+        return false;
+    }
     if report.get("cf").and_then(|c| c.as_bool()) == Some(true) {
         // Cloudflare wants a full page first; next round loads the home page.
         lock(&state.web_use_home).insert(site.id);
     }
     let status = match site.id {
-        "claude" => providers::claude_from_web(&report),
-        _ => providers::grok_from_web(&report, providers::now_unix()),
+        "claude" => providers::claude_from_web(report),
+        _ => providers::grok_from_web(report, providers::now_unix()),
     };
     lock(&state.web_last_report).insert(site.id, providers::now_unix());
-    lock(&state.web).insert(site.id, status);
-    crate::poller::apply_web_results(app);
-    // The report is the last thing this hidden window was for: let go of it
-    // instead of keeping a whole webview resident until the next poll. The
-    // session lives in the app's shared webview storage, so the next poll
-    // opens a fresh worker and picks it up again.
-    close_worker_after_report(app, site.id);
+    web.insert(site.id, status);
+    true
 }
 
 /// Closes the hidden worker once the report it carried is in. Deferred a
 /// moment (this runs inside the window's own navigation callback) and guarded
 /// by the worker epoch, so a poll that has already taken the window over is
 /// never closed out from under itself.
-fn close_worker_after_report(app: &AppHandle, id: &'static str) {
+fn close_worker_after_report(app: &AppHandle, id: &'static str, generation: u64) {
     let epoch = lock(&app.state::<AppState>().web_worker_epoch)
         .get(id)
         .copied()
@@ -314,7 +327,9 @@ fn close_worker_after_report(app: &AppHandle, id: &'static str) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let state = app.state::<AppState>();
-        if lock(&state.web_worker_epoch).get(id).copied().unwrap_or(0) != epoch {
+        if !current(&state, id, generation)
+            || lock(&state.web_worker_epoch).get(id).copied().unwrap_or(0) != epoch
+        {
             return;
         }
         if let Some(w) = app.get_webview_window(&worker_label(id)) {
@@ -339,7 +354,27 @@ fn bump_worker_epoch(app: &AppHandle, id: &'static str) -> u64 {
     *n
 }
 
-fn worker(app: &AppHandle, site: &'static Site) -> Option<WebviewWindow> {
+fn clear_readings(state: &AppState, id: &str) {
+    lock(&state.web).remove(id);
+    lock(&state.web_last_poll).remove(id);
+    lock(&state.web_last_report).remove(id);
+    lock(&state.web_use_home).remove(id);
+}
+
+/// Leave the user's sign-in window, saved login and cookies alone.
+pub(crate) fn pause(app: &AppHandle, id: &str) {
+    let Some(site) = site(id) else { return };
+    clear_readings(&app.state::<AppState>(), id);
+    bump_worker_epoch(app, site.id);
+    if let Some(w) = app.get_webview_window(&worker_label(id)) {
+        let _ = w.destroy();
+    }
+}
+
+fn worker(app: &AppHandle, site: &'static Site, generation: u64) -> Option<WebviewWindow> {
+    if !current(&app.state::<AppState>(), site.id, generation) {
+        return None;
+    }
     let label = worker_label(site.id);
     if let Some(w) = app.get_webview_window(&label) {
         return Some(w);
@@ -359,8 +394,11 @@ fn worker(app: &AppHandle, site: &'static Site) -> Option<WebviewWindow> {
         .focused(false)
         .inner_size(480.0, 640.0)
         .on_navigation(move |u| {
+            if !current(&nav_app.state::<AppState>(), site_id, generation) {
+                return false;
+            }
             if u.host_str() == Some(REPORT_HOST) {
-                handle_report(&nav_app, &nav_label, u);
+                handle_report(&nav_app, &nav_label, u, generation);
                 return false;
             }
             // Bounced to a sign-in page: the session is gone.
@@ -371,14 +409,16 @@ fn worker(app: &AppHandle, site: &'static Site) -> Option<WebviewWindow> {
             {
                 let report = format!("https://{REPORT_HOST}/{site_id}?d=%7B%22auth%22%3Afalse%7D");
                 if let Ok(r) = Url::parse(&report) {
-                    handle_report(&nav_app, &nav_label, &r);
+                    handle_report(&nav_app, &nav_label, &r, generation);
                 }
                 return false;
             }
             true
         })
         .on_page_load(move |w, payload| {
-            if payload.event() != tauri::webview::PageLoadEvent::Finished {
+            if payload.event() != tauri::webview::PageLoadEvent::Finished
+                || !current(&w.state::<AppState>(), site_id, generation)
+            {
                 return;
             }
             let url = payload.url();
@@ -409,7 +449,7 @@ fn worker(app: &AppHandle, site: &'static Site) -> Option<WebviewWindow> {
                             .get("grok")
                             .copied()
                             .unwrap_or(0);
-                        if last < started {
+                        if last < started && current(&state, site_id, generation) {
                             if let Some(w) = app.get_webview_window(&worker_label("grok")) {
                                 let _ = w.eval("window.__aumFallback && window.__aumFallback()");
                             }
@@ -424,9 +464,24 @@ fn worker(app: &AppHandle, site: &'static Site) -> Option<WebviewWindow> {
     if let Some(ua) = user_agent() {
         b = b.user_agent(ua);
     }
-    b.build().ok().inspect(|_| {
-        bump_worker_epoch(app, site.id);
-    })
+    let w = b.build().ok()?;
+    if !current(&app.state::<AppState>(), site.id, generation) {
+        let _ = w.destroy();
+        return None;
+    }
+    bump_worker_epoch(app, site.id);
+    Some(w)
+}
+
+fn claim_poll(state: &AppState, site: &Site, now: i64, force: bool) -> Option<u64> {
+    let mut last = lock(&state.web_last_poll);
+    let generation = state.services.generation(site.id)?;
+    let interval = if force { 30 } else { site.every_secs };
+    if now - last.get(site.id).copied().unwrap_or(0) < interval {
+        return None;
+    }
+    last.insert(site.id, now);
+    Some(generation)
 }
 
 /// Called from the poller: re-read every signed-in site that is due.
@@ -436,18 +491,9 @@ pub fn poll_due(app: &AppHandle, force: bool) {
     let ids: Vec<String> = lock(&state.web_logins).iter().cloned().collect();
     for id in ids {
         let Some(site) = site(&id) else { continue };
-        let due = {
-            let mut last = lock(&state.web_last_poll);
-            let since = now - last.get(site.id).copied().unwrap_or(0);
-            let ok = since >= if force { 30 } else { site.every_secs };
-            if ok {
-                last.insert(site.id, now);
-            }
-            ok
-        };
-        if !due {
+        let Some(generation) = claim_poll(&state, site, now, force) else {
             continue;
-        }
+        };
         let home = lock(&state.web_use_home).remove(site.id);
         let target = if home {
             format!("https://{}/", site.host)
@@ -455,7 +501,9 @@ pub fn poll_due(app: &AppHandle, force: bool) {
             site.poll_url.to_string()
         };
         let fresh = app.get_webview_window(&worker_label(site.id)).is_none();
-        let Some(w) = worker(app, site) else { continue };
+        let Some(w) = worker(app, site, generation) else {
+            continue;
+        };
         if !fresh {
             if let Ok(u) = Url::parse(&target) {
                 let _ = w.navigate(u);
@@ -479,6 +527,9 @@ fn has_session(w: &WebviewWindow, site: &Site) -> bool {
 /// on the site with a session, close it and start reading.
 pub fn open_login(app: &AppHandle, id: &str) -> Result<(), String> {
     let site = site(id).ok_or("unknown service")?;
+    if !app.state::<AppState>().services.enabled(id) {
+        return Err("service disabled".into());
+    }
     let label = format!("login-{}", site.id);
     if let Some(w) = app.get_webview_window(&label) {
         let _ = w.show();
@@ -508,6 +559,12 @@ pub fn open_login(app: &AppHandle, id: &str) -> Result<(), String> {
             let Some(w) = app.get_webview_window(&label) else {
                 return;
             };
+            // Leave the visible page under user control. Do not inspect it
+            // or query its cookie store while the service is disabled.
+            let state = app.state::<AppState>();
+            let Some(generation) = state.services.generation(site.id) else {
+                continue;
+            };
             let on_site = w
                 .url()
                 .map(|u| {
@@ -516,9 +573,11 @@ pub fn open_login(app: &AppHandle, id: &str) -> Result<(), String> {
                         && !u.path().starts_with("/sign-in")
                 })
                 .unwrap_or(false);
-            if on_site && has_session(&w, site) {
+            if on_site
+                && has_session(&w, site)
+                && state.services.generation(site.id) == Some(generation)
+            {
                 let _ = w.close();
-                let state = app.state::<AppState>();
                 {
                     let mut logins = lock(&state.web_logins);
                     logins.insert(site.id.to_string());
@@ -547,9 +606,7 @@ pub fn sign_out(app: &AppHandle, id: &str) -> Result<(), String> {
         logins.remove(site.id);
         save_logins(app, &logins);
     }
-    lock(&state.web).remove(site.id);
-    lock(&state.web_last_poll).remove(site.id);
-    lock(&state.web_use_home).remove(site.id);
+    clear_readings(&state, site.id);
 
     let mut hosts = vec![format!("https://{}/", site.host)];
     if site.id == "grok" {
@@ -594,6 +651,38 @@ pub fn sign_out(app: &AppHandle, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pause_preserves_logins_but_rejects_old_workers_even_after_resume() {
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState {
+            services: crate::services::Services::load(Some(home.path())),
+            ..Default::default()
+        };
+        let report = serde_json::json!({"auth": false, "cf": true});
+        for site in &SITES {
+            let id = site.id;
+            lock(&state.web_logins).insert(id.to_string());
+            let generation = claim_poll(&state, site, 1000, false).unwrap();
+            assert!(store_report(&state, site, generation, &report));
+            state.services.set(id, false).unwrap();
+            clear_readings(&state, id);
+            assert!(lock(&state.web_logins).contains(id));
+            assert!(!current(&state, id, generation));
+            assert!(claim_poll(&state, site, 2000, false).is_none());
+            assert!(claim_poll(&state, site, 2000, true).is_none());
+            assert!(!store_report(&state, site, generation, &report));
+
+            state.services.set(id, true).unwrap();
+            assert!(!store_report(&state, site, generation, &report));
+            assert!(!lock(&state.web).contains_key(id));
+            assert!(!lock(&state.web_last_poll).contains_key(id));
+            assert!(!lock(&state.web_last_report).contains_key(id));
+            assert!(!lock(&state.web_use_home).contains(id));
+            let resumed = claim_poll(&state, site, 2000, false).unwrap();
+            assert!(store_report(&state, site, resumed, &report));
+        }
+    }
 
     fn report_url(path: &str) -> Url {
         Url::parse(&format!(

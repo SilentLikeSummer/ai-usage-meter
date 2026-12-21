@@ -56,13 +56,24 @@ async fn change(app: AppHandle, window: WebviewWindow, id: String, action: Actio
         // window needs for rendering. Never hold a cache lock over OAuth.
         let _gate = state.profiles.gate.try_lock().map_err(|_| "busy")?;
         match action {
-            Action::Login => agy_accounts::login(root, id)?,
-            Action::Disconnect => agy_accounts::disconnect(root, id)?,
+            Action::Login => {
+                if !state.services.enabled(id) {
+                    return Err("unavailable");
+                }
+                agy_accounts::login(root, id)?;
+            }
+            Action::Disconnect => {
+                agy_accounts::disconnect(root, id)?;
+                // A future binding gets a clean, enabled slot.
+                state.services.set(id, true)?;
+            }
         }
         poller::forget_profile(&state, id);
         if matches!(action, Action::Login) {
-            if let Some(row) = agy_accounts::fetch(root, id) {
-                poller::store_reading(&state, row, now_unix());
+            if let Some((version, Some(row))) =
+                state.services.run(id, || agy_accounts::fetch(root, id))
+            {
+                poller::store_reading(&state, row, now_unix(), version);
             }
         }
         poller::apply_web_results(&app);

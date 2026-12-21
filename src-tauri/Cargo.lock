@@ -48,6 +48,7 @@ name = "ai-usage-meter"
 version = "0.10.1"
 dependencies = [
  "ai-usage-core",
+ "dirs 7.0.0",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -57,6 +58,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
+ "tempfile",
 ]
 
 [[package]]

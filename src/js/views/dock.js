@@ -3,7 +3,7 @@
 // quiet controls. The window is exactly as wide as its tiles.
 
 import {
-  store, settings, AG_SLOTS, brand, LABEL, WEB_IDS, TILE_BG, tileGlyph, inkFor, serviceColors, hasNumbers,
+  store, settings, enabledIds, AG_SLOTS, brand, LABEL, WEB_IDS, TILE_BG, tileGlyph, inkFor, serviceColors, hasNumbers,
   peakUsed, tightest, fmtAgo, shown, headline, esc, sparkline, etaSeconds, fitWindow, invoke,
   PREVIEW, setColor, resetColor, resetAllColors, windowTag, cycleWindow,
 } from "../state.js";
@@ -46,9 +46,11 @@ const FRAME_W = 72;
 const MIN_W = 300;
 
 function dockRows() {
-  if (!store.status.length)
-    return DOCK_ORDER.map((id) => ({ id, label: LABEL[id], state: "loading", windows: [] }));
   const order = dockIds();
+  if (!store.status.length) {
+    const ids = enabledIds();
+    return order.filter(id => ids.includes(id)).map(id => ({ id, label: LABEL[id], state: "loading", windows: [] }));
+  }
   return visibleRows()
     .slice()
     .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
@@ -136,6 +138,11 @@ function renderDock() {
   const dock = document.getElementById("dock");
   if (!dock) return;
   const rows = dockRows();
+  const off = !enabledIds().length;
+  dock.parentElement.hidden = off;
+  document.getElementById("dock-service-settings").hidden = !off;
+  document.getElementById("dock-colors").disabled = off;
+  if (off && !document.getElementById("colorbar").hidden) showDockColorbar(false);
   dock.innerHTML = rows.map(dockCell).join("");
   const names = document.getElementById("dock-names");
   if (names) names.innerHTML = rows.map((s) => `<span>${esc(s.label)}</span>`).join("");
@@ -311,6 +318,7 @@ function syncDockEdge() {
 }
 
 function bindDock() {
+  document.getElementById("dock-service-settings").addEventListener("click", () => showView("settings"));
   syncDockEdge();
   dockEdge.addEventListener("click", () => {
     if (store.wayland) return;

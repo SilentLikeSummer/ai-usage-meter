@@ -42,35 +42,18 @@ pub(crate) fn now_ms() -> i64 {
 pub(crate) fn fetch_due(state: &AppState, force: bool) -> Vec<ServiceStatus> {
     if mock_mode() {
         let mut cache = lock(&state.cache);
-        if cache.is_empty() {
-            *cache = providers::mock_status();
-        }
+        *cache = providers::mock_status()
+            .into_iter()
+            .filter(|row| state.services.enabled(row.id))
+            .collect();
         return cache.clone();
     }
 
     let now = providers::now_unix();
-    let due: Vec<&'static str> = {
-        let cli = lock(&state.cli);
-        let last = lock(&state.last_fetch);
-        providers::IDS
-            .iter()
-            .copied()
-            .filter(|id| {
-                let since = now - last.get(id).copied().unwrap_or(0);
-                let cached = cli.contains_key(id);
-                !cached
-                    || since
-                        >= if force {
-                            MANUAL_FLOOR_SECS
-                        } else {
-                            poll_interval_secs(id)
-                        }
-            })
-            .collect()
-    };
+    let due = due_providers(state, force, now);
 
     // Network calls happen outside the locks, in parallel.
-    let fresh: Vec<ServiceStatus> = std::thread::scope(|s| {
+    let fresh: Vec<_> = std::thread::scope(|s| {
         // A browser sign-in can take minutes. Never wait on it to poll
         // the original providers. Profile polling writes its own rows before
         // releasing the gate, so a disconnect cannot race a late result.
@@ -81,7 +64,7 @@ pub(crate) fn fetch_due(state: &AppState, force: bool) -> Vec<ServiceStatus> {
         }
         let handles: Vec<_> = due
             .iter()
-            .map(|id| s.spawn(move || providers::fetch_one(id)))
+            .map(|id| s.spawn(move || state.services.run(id, || providers::fetch_one(id))))
             .collect();
         handles
             .into_iter()
@@ -89,10 +72,31 @@ pub(crate) fn fetch_due(state: &AppState, force: bool) -> Vec<ServiceStatus> {
             .collect()
     });
 
-    for row in fresh {
-        store_reading(state, row, now);
+    for (generation, row) in fresh {
+        if let Some(row) = row {
+            store_reading(state, row, now, generation);
+        }
     }
     rebuild_cache(state)
+}
+
+fn due_providers(state: &AppState, force: bool, now: i64) -> Vec<&'static str> {
+    let cli = lock(&state.cli);
+    let last = lock(&state.last_fetch);
+    providers::IDS
+        .into_iter()
+        .filter(|id| {
+            if !state.services.enabled(id) {
+                return false;
+            }
+            let interval = if force {
+                MANUAL_FLOOR_SECS
+            } else {
+                poll_interval_secs(id)
+            };
+            !cli.contains_key(id) || now - last.get(id).copied().unwrap_or(0) >= interval
+        })
+        .collect()
 }
 
 fn poll_profiles(state: &AppState, force: bool, now: i64) {
@@ -105,6 +109,7 @@ fn poll_profiles(state: &AppState, force: bool, now: i64) {
     };
     let last = lock(&state.last_fetch);
     let due: Vec<_> = profile_ids()
+        .filter(|id| state.services.enabled(id))
         .filter(|id| {
             let interval = if force {
                 MANUAL_FLOOR_SECS
@@ -117,16 +122,23 @@ fn poll_profiles(state: &AppState, force: bool, now: i64) {
     drop(last);
     std::thread::scope(|s| {
         for id in due {
-            s.spawn(move || match agy_accounts::fetch(root, id) {
-                Some(row) => store_reading(state, row, now),
-                None => forget_profile(state, id),
-            });
+            s.spawn(
+                move || match state.services.run(id, || agy_accounts::fetch(root, id)) {
+                    Some((version, Some(row))) => store_reading(state, row, now, version),
+                    Some((_, None)) => forget_profile(state, id),
+                    None => {}
+                },
+            );
         }
     });
 }
 
-pub(crate) fn store_reading(state: &AppState, row: ServiceStatus, now: i64) {
+pub(crate) fn store_reading(state: &AppState, row: ServiceStatus, now: i64, version: u64) {
     let mut cli = lock(&state.cli);
+    // Even a disable followed by a rapid re-enable invalidates a late reply.
+    if state.services.generation(row.id) != Some(version) {
+        return;
+    }
     lock(&state.last_fetch).insert(row.id, now);
     let previous = cli.get(row.id);
     let merged = fold_status(row, previous, now);
@@ -204,6 +216,7 @@ pub(crate) fn rebuild_cache(state: &AppState) -> Vec<ServiceStatus> {
     let merged: Vec<ServiceStatus> = providers::IDS
         .into_iter()
         .chain(profile_ids())
+        .filter(|id| state.services.enabled(id))
         .filter_map(|id| pick(cli.get(id), web.get(id)))
         .collect();
     let mut cache = lock(&state.cache);
@@ -257,7 +270,7 @@ pub(crate) fn low_quota_alerts(app: &AppHandle, status: &[ServiceStatus]) {
     // window running dry deserves a word even while the weekly one is pinned.
     let readings: Vec<notify::Reading> = status
         .iter()
-        .filter(|s| s.state == SvcState::Connected && !s.stale)
+        .filter(|s| state.services.enabled(s.id) && s.state == SvcState::Connected && !s.stale)
         .flat_map(|s| {
             s.windows.iter().map(move |w| notify::Reading {
                 id: s.id,
@@ -300,6 +313,38 @@ mod tests {
             source: "api",
             limit_reached: false,
         }
+    }
+
+    #[test]
+    fn disabled_services_are_excluded_before_io_and_late_results_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState {
+            services: crate::services::Services::load(Some(dir.path())),
+            ..Default::default()
+        };
+        let (old, pending) = state
+            .services
+            .run("claude", || status(SvcState::Connected, None, 1))
+            .unwrap();
+        state.services.set("claude", false).unwrap();
+        state.services.set("copilot", false).unwrap();
+        assert_eq!(
+            due_providers(&state, false, 1000),
+            ["codex", "grok", "antigravity"]
+        );
+        assert_eq!(
+            due_providers(&state, true, 1000),
+            ["codex", "grok", "antigravity"]
+        );
+        state.services.set("claude", true).unwrap();
+        store_reading(&state, pending, 1000, old);
+        assert!(rebuild_cache(&state).is_empty());
+        for id in providers::IDS.into_iter().chain(profile_ids()) {
+            state.services.set(id, false).unwrap();
+        }
+        assert!(due_providers(&state, true, 1100).is_empty());
+        assert!(fetch_due(&state, true).is_empty());
+        assert!(rebuild_cache(&state).is_empty());
     }
 
     #[test]
@@ -370,7 +415,7 @@ mod tests {
         assert_eq!(ids(), ["codex", "antigravity", "ag1", "ag2", "ag3"]);
         let mut offline = status(SvcState::Unavailable, None, 120);
         offline.id = "ag2";
-        store_reading(&state, offline, 120);
+        store_reading(&state, offline, 120, 0);
         let cached = rebuild_cache(&state);
         assert_eq!(
             cached

@@ -117,8 +117,14 @@ const store = {
   webLogins: [],     // services signed in through this app
   agAccounts: null,  // null until the app confirms which slots are connected
   agPending: null,
+  disabledServices: PREVIEW ? [] : null, // A missing native preference must not enable every service.
+  servicePending: null,
   wayland: false,    // Linux on Wayland: no global shortcut, no window moving
 };
+
+const serviceIds = () => [...ORDER, ...(store.agAccounts || [])];
+const serviceEnabled = id => store.disabledServices !== null && !store.disabledServices.includes(id);
+const enabledIds = () => serviceIds().filter(serviceEnabled);
 
 const settings = {
   // Which shape the window takes: the rings popover, or the dock panel.
@@ -629,6 +635,7 @@ function syncTrayColors() {
 
 export {
   REPO, ORDER, AG_SLOTS, ALL_IDS, brand, clearSlotHistory, ACCENT_VAR, ACCENT_FALLBACK, accent, TILE_IMG, tileGlyph, TILE_BG,
+  serviceIds, serviceEnabled, enabledIds,
   PRESETS, HEX, CLI, LABEL, WEB_IDS, TAURI, PREVIEW, params, store, settings,
   THEMES, effectiveTheme, applyTheme, normalizeOpacity, applyOpacity,
   invoke, fitWindow, demoStatus, cap, hasNumbers, peakUsed, shown, headline,

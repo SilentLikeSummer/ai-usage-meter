@@ -2,7 +2,8 @@
 // the switches, each bound once here so the entry file stays a wiring diagram.
 
 import {
-  store, settings, ORDER, AG_SLOTS, brand, clearSlotHistory, LABEL, PRESETS, serviceColors, effectiveColor,
+  store, settings, serviceIds, serviceEnabled, enabledIds, AG_SLOTS, brand, clearSlotHistory,
+  LABEL, PRESETS, serviceColors, effectiveColor,
   setColor, resetColor, resetAllColors, tileGlyph, esc, invoke, PREVIEW, applyTheme,
   normalizeOpacity, applyOpacity,
 } from "../state.js";
@@ -19,7 +20,9 @@ import { applyI18n, render, signIn, loadLogins, refresh } from "../../main.js";
 function renderColorRows() {
   const box = document.getElementById("color-rows");
   if (!box) return;
-  box.innerHTML = [...ORDER, ...(store.agAccounts || [])].map(
+  const ids = enabledIds();
+  document.getElementById("colors").hidden = !ids.length;
+  box.innerHTML = ids.map(
     (id) => `<div class="color-row" data-color="${id}">
       <span class="tile ${brand(id)}">${tileGlyph(id)}</span>
       <span class="color-name">${esc(LABEL[id])}</span>
@@ -61,13 +64,93 @@ function syncSettingsScroll() {
 }
 
 function renderAccounts() {
+  renderServiceSettings();
   document.querySelectorAll("[data-acct]").forEach((b) => {
     const on = store.webLogins.includes(b.dataset.acct);
+    b.disabled = !on && (!serviceEnabled(b.dataset.acct) || !!store.servicePending);
     b.classList.toggle("on", on);
     b.textContent = t(on ? "signOut" : "signIn");
     b.title = on ? t("signOutTitle") : "";
   });
   renderAntigravityAccounts();
+}
+
+// The native process owns this preference so even the first background poll
+// honours it. Only browser previews keep a temporary in-memory selection.
+let serviceError = "";
+
+async function loadServiceSettings() {
+  if (PREVIEW) return;
+  try {
+    const ids = await invoke("disabled_services");
+    if (!Array.isArray(ids)) throw new Error();
+    store.disabledServices = ids;
+    serviceError = "";
+  } catch (_) {
+    store.disabledServices = null;
+    serviceError = "serviceLoadError";
+  }
+}
+
+function renderServiceSettings() {
+  const list = document.getElementById("service-list");
+  const ids = serviceIds();
+  if (list.dataset.ids !== ids.join()) {
+    list.dataset.ids = ids.join();
+    list.innerHTML = ids.map(id => `<label>
+      <input type="checkbox" data-service="${id}" aria-describedby="service-hint">
+      ${esc(LABEL[id])}</label>`).join("");
+  }
+  for (const input of list.querySelectorAll("input")) {
+    const id = input.dataset.service;
+    if (store.servicePending !== id) input.checked = serviceEnabled(id);
+    input.disabled = !store.disabledServices || !!store.servicePending || !!store.agPending;
+  }
+  const error = document.getElementById("service-error");
+  error.hidden = !serviceError;
+  error.textContent = serviceError ? t(serviceError) : "";
+  const retry = document.getElementById("service-retry");
+  retry.hidden = store.disabledServices !== null;
+  retry.disabled = !!store.servicePending;
+  const agOff = !serviceEnabled("antigravity") || !!store.servicePending;
+  document.getElementById("gemini-renew").disabled = agOff;
+  document.getElementById("codex-renew").disabled = !serviceEnabled("codex") || !!store.servicePending;
+  for (const b of document.querySelectorAll('[data-setting="agSource"] button')) b.disabled = agOff;
+}
+
+function bindServiceSettings(onChange) {
+  async function update(id, enabled) {
+    if (store.servicePending || store.agPending) return;
+    store.servicePending = id || "load";
+    serviceError = "";
+    renderAccounts();
+    try {
+      if (!id) {
+        await loadServiceSettings();
+      } else if (PREVIEW) {
+        const ids = new Set(store.disabledServices);
+        if (enabled) ids.delete(id);
+        else ids.add(id);
+        store.disabledServices = [...ids];
+      } else {
+        const ids = await invoke("set_service_enabled", { id, enabled });
+        if (!Array.isArray(ids)) throw new Error();
+        store.disabledServices = ids;
+      }
+    } catch (_) {
+      serviceError = "serviceSaveError";
+    } finally {
+      store.servicePending = null;
+      renderAccounts();
+      renderColorRows();
+      onChange();
+    }
+  }
+  document.getElementById("service-list").addEventListener("change", e => {
+    const input = e.target;
+    if (input.dataset.service) update(input.dataset.service, input.checked);
+  });
+  document.getElementById("service-retry").addEventListener("click", () => update());
 }
 
 let accountError = null;
@@ -90,7 +173,8 @@ function renderAntigravityAccounts() {
     b.textContent = t(key);
     b.setAttribute("aria-label", LABEL[id] + " · " + t(key));
     b.classList.toggle("on", !!signedIn);
-    b.disabled = PREVIEW || !!store.agPending || (!store.agAccounts && !accountError);
+    b.disabled = PREVIEW || !!store.agPending || !!store.servicePending ||
+      (!signedIn && !serviceEnabled(id)) || (!store.agAccounts && !accountError);
   }
   const error = document.getElementById("ag-error");
   error.hidden = !accountError;
@@ -106,10 +190,11 @@ function renderAntigravityAccounts() {
 // The native app owns these independent logins. Only slot ids cross the
 // bridge. Never render an unexpected CLI error or include it in a log.
 async function updateAntigravityAccounts(id, onChange) {
-  if (PREVIEW || store.agPending) return;
+  if (PREVIEW || store.agPending || store.servicePending) return;
+  if (id && !store.agAccounts.includes(id) && !serviceEnabled(id)) return;
   store.agPending = id || "list";
   accountError = null;
-  renderAntigravityAccounts();
+  renderAccounts();
   try {
     const ids = id
       ? await invoke(store.agAccounts.includes(id) ? "antigravity_disconnect" : "antigravity_login", { id })
@@ -117,6 +202,10 @@ async function updateAntigravityAccounts(id, onChange) {
     if (!Array.isArray(ids)) throw new Error();
     store.agAccounts = AG_SLOTS.filter(slot => ids.includes(slot));
     if (id) {
+      // Forgetting a profile also removes its disabled flag in the native app.
+      if (!store.agAccounts.includes(id) && store.disabledServices) {
+        store.disabledServices = store.disabledServices.filter(slot => slot !== id);
+      }
       try {
         clearSlotHistory(id);
         clearSlotDaily(id);
@@ -134,7 +223,7 @@ async function updateAntigravityAccounts(id, onChange) {
     }
   } finally {
     store.agPending = null;
-    renderAntigravityAccounts();
+    renderAccounts();
     onChange();
   }
 }
@@ -311,6 +400,7 @@ function bindAccounts(onChange) {
 }
 
 export {
+  loadServiceSettings, bindServiceSettings,
   renderColorRows, syncColorRows, renderAccounts, syncSettingsScroll,
   bindSettings, bindColorRows, bindAccounts,
 };

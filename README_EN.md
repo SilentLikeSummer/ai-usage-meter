@@ -20,6 +20,12 @@
 
 </div>
 
+## Choose which services to check
+
+Use **Settings** to select the services and signed-in Antigravity profiles you want to see. Unchecking a service removes it from Rings, Dock and alerts. Startup, scheduled and manual quota checks skip it. A request already in flight may finish, and its result is discarded. Re-enable the service to resume with the saved login and history.
+
+The selection stays on this device. **Hide disconnected services** only changes visibility. Turning off Claude leaves the Claude/GPT allowance inside Antigravity visible.
+
 ## Additional Antigravity accounts on macOS
 
 This branch keeps all five services and adds three optional Google sign-ins. [Build this branch](docs/guide.en.md) for this feature. The release and update links still point to the upstream project.

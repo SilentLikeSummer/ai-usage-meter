@@ -18,13 +18,14 @@ mod accounts;
 mod commands;
 mod lock;
 mod poller;
+mod services;
 mod updater;
 mod version;
 mod web;
 mod window;
 
 use ai_usage_core::providers::ServiceStatus;
-use ai_usage_core::{edge, notify, providers, tray_icon};
+use ai_usage_core::{edge, notify, tray_icon};
 use commands::*;
 use lock::lock;
 use poller::{mock_mode, now_ms, refresh_and_broadcast};
@@ -50,6 +51,7 @@ const TICK: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct AppState {
+    pub(crate) services: services::Services,
     /// Independent AGY logins are managed separately from all host providers.
     pub(crate) profiles: accounts::Profiles,
     /// What the popover shows: the CLI result merged with the web result.
@@ -122,11 +124,25 @@ pub(crate) struct AppState {
 // ------------------------------------------------------------------ main
 
 fn main() {
+    let context = tauri::generate_context!();
+    // Resolve the same local app directory for the GUI and the headless CLI.
+    let local = dirs::data_local_dir().map(|dir| dir.join(&context.config().identifier));
+    let state = AppState {
+        services: services::Services::load(local.as_deref()),
+        tray_mode: Mutex::new("icon".into()),
+        notify_enabled: AtomicBool::new(false),
+        notify_lang: Mutex::new("en".into()),
+        ..Default::default()
+    };
+    if let Some(local) = local {
+        let _ = state.profiles.root.set(local.join("agy-accounts"));
+    }
+
     // --smoke-test: no window, no tray. Fetch status (mock when
     // AI_USAGE_METER_MOCK=1, otherwise real discovery), print JSON, exit 0.
     // CI runs this on real macOS, Windows and Linux runners.
     if std::env::args().any(|a| a == "--smoke-test") {
-        let status = providers::fetch_all(mock_mode());
+        let status = poller::fetch_due(&state, false);
         match serde_json::to_string_pretty(&status) {
             Ok(json) => println!("{json}"),
             Err(e) => {
@@ -137,13 +153,6 @@ fn main() {
         println!("smoke-test ok: {} services", status.len());
         return;
     }
-
-    let state = AppState {
-        tray_mode: Mutex::new("icon".into()),
-        notify_enabled: AtomicBool::new(false),
-        notify_lang: Mutex::new("en".into()),
-        ..Default::default()
-    };
 
     tauri::Builder::default()
         // Must be first: a second launch hands over to the running app and
@@ -161,14 +170,6 @@ fn main() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-
-            if let Ok(local) = app.path().app_local_data_dir() {
-                let _ = app
-                    .state::<AppState>()
-                    .profiles
-                    .root
-                    .set(local.join("agy-accounts"));
-            }
 
             let show = MenuItemBuilder::with_id("show", "Open AI Usage Meter").build(app)?;
             let refresh = MenuItemBuilder::with_id("refresh", "Refresh now").build(app)?;
@@ -370,6 +371,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            services::disabled_services,
+            services::set_service_enabled,
             get_status,
             refresh_status,
             set_notify_enabled,
@@ -401,6 +404,6 @@ fn main() {
             web_logout,
             quit
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running AI Usage Meter");
 }

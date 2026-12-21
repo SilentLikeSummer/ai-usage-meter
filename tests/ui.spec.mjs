@@ -355,7 +355,18 @@ const TAURI_STUB = `(() => {
       invoke: async (cmd, args) => {
         (window.__CALLS__ ||= []).push({ cmd, args });
         if (cmd === "app_info") return { version: "0.8.1", platform: "linux", wayland: false };
-        if (cmd === "get_status") return [];
+        if (cmd === "get_status") return window.__STATUS__ || [];
+        if (cmd === "disabled_services") {
+          if (window.__SERVICE_LOAD_FAILED__) throw "private load detail";
+          return window.__DISABLED__ || [];
+        }
+        if (cmd === "set_service_enabled") {
+          if (window.__SERVICE_WRITE_FAILED__) throw "private save detail";
+          const disabled = new Set(window.__DISABLED__ || []);
+          if (args.enabled) disabled.delete(args.id);
+          else disabled.add(args.id);
+          return window.__DISABLED__ = [...disabled];
+        }
         if (cmd === "edge_state") return { edge: "none", hidden: false };
         if (cmd === "web_logins") return [];
         if (cmd === "antigravity_accounts") {
@@ -902,5 +913,93 @@ test.describe("hide disconnected and expired accounts", () => {
     await page.click("#settings-btn");
     await page.locator("#hide-disconnected").uncheck();
     await expect(page.locator("#services .svc")).toHaveCount(3);
+  });
+});
+
+test.describe("service visibility and polling", () => {
+  const toggle = id => '[data-service="' + id + '"]';
+  const builtins = ["claude", "codex", "grok", "antigravity", "copilot"];
+  const usage = id => ({
+    id, label: id, source: "agy", state: "connected", fetchedAt: NOW / 1000,
+    windows: [{ kind: "session", usedPercent: id === "codex" ? 98 : 20, resetsAt: NOW / 1000 + 600 }],
+  });
+  async function open(page, disabled, accounts = [], loadFailed = false) {
+    await page.addInitScript(TAURI_STUB);
+    await page.addInitScript(data => {
+      window.__DISABLED__ = data.disabled;
+      window.__AG_IDS__ = data.accounts;
+      window.__STATUS__ = data.rows;
+      window.__SERVICE_LOAD_FAILED__ = data.loadFailed;
+    }, { disabled, accounts, loadFailed, rows: builtins.concat(accounts).map(usage) });
+    await page.goto(url("/?lang=zh"));
+    await page.waitForFunction(() => window.__TAURI_EVENTS__?.usage?.length);
+  }
+
+  test("startup and late usage events respect saved selections without hiding account controls", async ({ page }) => {
+    await open(page, ["codex", "grok", "ag2"], ["ag1", "ag2"]);
+    await expect(page.locator("#services .svc")).toHaveCount(4);
+    await expect(page.locator(".hero-num")).toHaveText("80%");
+    await expect(page.locator('#rings [data-ring="codex"]')).toHaveCount(0);
+    await expect(page.locator('#dock [data-id="ag2"], #dock-logins [data-login="grok"]')).toHaveCount(0);
+    await page.click("#settings-btn");
+    await expect(page.locator("#service-list input")).toHaveCount(7);
+    await expect(page.locator(toggle("ag2"))).not.toBeChecked();
+    await expect(page.locator('[data-ag-slot="ag2"]')).toHaveText("退出登录");
+    await expect(page.locator('[data-ag-slot="ag2"]')).toBeEnabled();
+    await expect(page.locator('[data-acct="grok"]')).toBeDisabled();
+    await expect(page.locator("#codex-renew")).toBeDisabled();
+    await page.click("#insights summary");
+    await page.locator("#save-daily").check();
+    await page.locator(toggle("ag1")).uncheck();
+    await emit(page, "usage", builtins.concat(["ag1", "ag2"]).map(usage));
+    await expect(page.locator("#health")).not.toContainText(/codex|ag1|ag2|grok/);
+    await expect(page.locator('#history-window option[value^="ag1/"]')).toHaveCount(0);
+    await expect(page.locator("#services .svc.antigravity")).toHaveCount(1);
+    expect(await page.evaluate(() => window.__CALLS__.filter(c => c.cmd === "set_service_enabled")))
+      .toEqual([{ cmd: "set_service_enabled", args: {id: "ag1", enabled: false} }]);
+    await page.locator(toggle("ag1")).check();
+    await emit(page, "usage", builtins.concat(["ag1", "ag2"]).map(usage));
+    await expect(page.locator("#services .svc.ag1")).toHaveCount(1);
+    await expect(page.locator("#services .svc.ag2")).toHaveCount(0);
+    expect(await page.evaluate(() => window.__CALLS__.some(c => ["web_login", "antigravity_login"].includes(c.cmd)))).toBe(false);
+  });
+
+  test("all off skips refresh, has no skeletons and allows recovery from Dock", async ({ page }) => {
+    await open(page, builtins);
+    await emit(page, "usage", []);
+    await expect(page.locator("#services .svc, #rings .arc, #dock .cell")).toHaveCount(0);
+    await expect(page.locator("#hero-copy")).toContainText("未选择服务");
+    await expect(page.locator("#refresh")).toBeDisabled();
+    await page.keyboard.press("Control+r");
+    expect(await page.evaluate(() => window.__CALLS__.some(c => c.cmd === "refresh_status"))).toBe(false);
+    await page.click('.bottom [data-view="dock"]');
+    await page.click("#dock-service-settings");
+    await expect(page.locator("#gemini-renew")).toBeDisabled();
+    await expect(page.locator('[data-setting="agSource"] button').first()).toBeDisabled();
+    await page.locator(toggle("codex")).check();
+    await emit(page, "usage", [usage("codex")]);
+    await page.click("#back");
+    await expect(page.locator("#dock .cell")).toHaveCount(1);
+    await expect(page.locator("#dock-refresh")).toBeEnabled();
+    await expect(page.locator("#dock-service-settings")).toBeHidden();
+  });
+
+  test("failed reads stay closed and failed writes restore the last confirmed settings", async ({ page }) => {
+    await open(page, ["grok"], [], true);
+    await expect(page.locator("#services .svc")).toHaveCount(0);
+    await page.click("#settings-btn");
+    await expect(page.locator("#service-error")).toBeVisible();
+    await expect(page.locator("#service-error")).not.toContainText("private");
+    await expect(page.locator(toggle("codex"))).toBeDisabled();
+    await page.evaluate(() => { window.__SERVICE_LOAD_FAILED__ = false; });
+    await page.click("#service-retry");
+    await expect(page.locator(toggle("codex"))).toBeChecked();
+    await page.evaluate(() => { window.__SERVICE_WRITE_FAILED__ = true; });
+    await page.click(toggle("grok"));
+    await expect(page.locator("#service-error")).toBeVisible();
+    await expect(page.locator("#service-error")).not.toContainText("private");
+    await expect(page.locator(toggle("grok"))).not.toBeChecked();
+    await expect(page.locator("#services .svc.grok")).toHaveCount(0);
+    await expect(page.locator("#services .svc.codex")).toHaveCount(1);
   });
 });

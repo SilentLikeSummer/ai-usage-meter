@@ -3,7 +3,7 @@
 // update that comes back. Plain ESM, no bundler.
 
 import {
-  REPO, store, settings, AG_SLOTS, TAURI, PREVIEW, params, invoke, demoStatus,
+  REPO, store, settings, serviceEnabled, enabledIds, AG_SLOTS, TAURI, PREVIEW, params, invoke, demoStatus,
   recordHistory, seedDemoHistory, applyColors, applyTheme, THEMES, fmtReset, fmtDur, fmtAgo,
   normalizeOpacity, applyOpacity, fitWindow, cycleWindow, syncWindowPicks,
 } from "./js/state.js";
@@ -21,7 +21,7 @@ import {
 import { initUpdateCheck, paintUpdate, getUpdate, updateUrl } from "./js/update.js";
 import {
   renderAccounts, renderColorRows, syncSettingsScroll, bindSettings,
-  bindColorRows, bindAccounts,
+  bindColorRows, bindAccounts, loadServiceSettings, bindServiceSettings,
 } from "./js/views/settings.js";
 
 function loadLogins() {
@@ -30,7 +30,7 @@ function loadLogins() {
 }
 
 function signIn(id) {
-  if (PREVIEW) return;
+  if (PREVIEW || !serviceEnabled(id) || store.servicePending) return;
   invoke("web_login", { id }).catch(() => {});
 }
 
@@ -43,10 +43,12 @@ let refreshing = false;
 // slots even if a refresh started before sign-out completes.
 let latestReport = [];
 function setStatus(next) {
-  if (!Array.isArray(next) || !next.length) return;
-  latestReport = next.filter(s => !AG_SLOTS.includes(s.id) || !store.agAccounts ||
-    store.agAccounts.includes(s.id) || store.agPending === s.id);
-  next = latestReport.filter(s => !AG_SLOTS.includes(s.id) || store.agAccounts?.includes(s.id));
+  if (!Array.isArray(next)) return;
+  latestReport = next.filter(s =>
+    (serviceEnabled(s.id) || store.servicePending === s.id) &&
+    (!AG_SLOTS.includes(s.id) || !store.agAccounts || store.agAccounts.includes(s.id) || store.agPending === s.id));
+  const active = enabledIds();
+  next = latestReport.filter(s => active.includes(s.id));
   store.status = next;
   store.lastUpdate = Math.max(0, ...next.filter(s => !s.stale && s.windows?.length)
     .map(s => Number(s.fetchedAt) * 1000 || 0));
@@ -56,7 +58,7 @@ function setStatus(next) {
 }
 
 async function refresh() {
-  if (refreshing) return;
+  if (refreshing || store.servicePending || !enabledIds().length) return;
   refreshing = true;
   const buttons = [document.getElementById("refresh"), document.getElementById("dock-refresh")];
   buttons.forEach((b) => b && b.classList.add("spinning"));
@@ -81,6 +83,9 @@ function openUrl(url) {
 }
 
 function render() {
+  const off = !enabledIds().length;
+  document.getElementById("refresh").disabled = off;
+  document.getElementById("dock-refresh").disabled = off;
   renderInsights();
   renderHero();
   syncRings();
@@ -234,6 +239,7 @@ async function boot() {
     STRINGS.zh.refresh = "刷新 (Ctrl R)";
   }
 
+  await loadServiceSettings();
   buildRings(ringIds());
   applyI18n();
   applyColors();
@@ -246,6 +252,20 @@ async function boot() {
   bindDock();
   bindColorRows();
   bindAccounts(() => setStatus(latestReport));
+  bindServiceSettings(() => {
+    // Native updates can arrive before the write promise resolves. Reapply
+    // the confirmed selection first, then read the cache without polling.
+    if (PREVIEW) setStatus(demoStatus(params.get("state")));
+    else {
+      setStatus(latestReport);
+      if (enabledIds().length) {
+        const before = latestReport;
+        invoke("get_status").then(rows => {
+          if (before === latestReport && rows?.length) setStatus(rows);
+        }).catch(() => {});
+      }
+    }
+  });
 
   // Size the native window to the panel, whatever its content.
   new ResizeObserver(fitWindow).observe(document.getElementById("panel"));

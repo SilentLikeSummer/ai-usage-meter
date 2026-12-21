@@ -1,6 +1,6 @@
 // This optional history is independent from the short-lived ETA samples.
 // Each local calendar day retains a single minimum per service and window.
-import { store, settings, accent, esc, fmtAgo, hasNumbers, headline, ORDER, LABEL } from "../state.js";
+import { store, settings, accent, esc, fmtAgo, hasNumbers, headline, enabledIds, LABEL } from "../state.js";
 import { t } from "../i18n.js";
 
 const KEY = "quotaDailyMinima";
@@ -88,6 +88,7 @@ function dataSource(s) {
 export function renderInsights() {
   if (!panel().open) return;
   const rows = store.status;
+  const active = enabledIds();
   document.getElementById("health").innerHTML = rows.map(s => {
     const age = hasNumbers(s) && s.fetchedAt
       ? `<span data-age="${Number(s.fetchedAt)}">${esc(fmtAgo(s.fetchedAt))}</span>` : "";
@@ -96,7 +97,7 @@ export function renderInsights() {
       <div><b>${esc(s.label)}</b><span>${esc(source)}</span></div>
       <div><strong class="${s.stale || !hasNumbers(s) || s.limitReached ? "attention" : ""}">${esc(statusText(s))}</strong>${age}</div>
     </div>`;
-  }).join("") || esc(t("loading"));
+  }).join("") || esc(t(active.length ? "loading" : "noServices"));
 
   document.getElementById("weekly-history").hidden = !settings.daily;
   if (!settings.daily) return;
@@ -108,7 +109,7 @@ export function renderInsights() {
   for (const day of days) {
     for (const key of Object.keys(data[day] || {})) {
       const id = key.split("/")[0];
-      if (ORDER.includes(id) || store.agAccounts?.includes(id)) keys.add(key);
+      if (active.includes(id)) keys.add(key);
     }
   }
   const current = select.value;
