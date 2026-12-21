@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
@@ -14,8 +14,8 @@ const FILE: &str = "disabled-services.json";
 const STORAGE: &str = "storage";
 type Selection = Result<Vec<String>, &'static str>;
 
-fn ids() -> impl Iterator<Item = &'static str> {
-    providers::IDS.into_iter().chain(agy_accounts::IDS)
+fn valid(id: &str) -> bool {
+    providers::IDS.contains(&id) || agy_accounts::valid_id(id)
 }
 
 #[derive(Default)]
@@ -31,7 +31,7 @@ pub(crate) struct Services {
     changes: Mutex<()>,
     // Wait for an already issued native request only on the affected
     // service. No preferences lock is held while a provider makes a call.
-    active: HashMap<&'static str, Mutex<()>>,
+    active: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl Default for Services {
@@ -40,7 +40,7 @@ impl Default for Services {
             path: None,
             choices: Mutex::default(),
             changes: Mutex::default(),
-            active: ids().map(|id| (id, Mutex::new(()))).collect(),
+            active: Mutex::default(),
         }
     }
 }
@@ -67,7 +67,7 @@ impl Services {
 
     pub(crate) fn generation(&self, id: &str) -> Option<u64> {
         let choices = lock(&self.choices);
-        if choices.unreadable || choices.disabled.contains(id) || !self.active.contains_key(id) {
+        if choices.unreadable || choices.disabled.contains(id) || !valid(id) {
             return None;
         }
         Some(choices.versions.get(id).copied().unwrap_or(0))
@@ -85,9 +85,14 @@ impl Services {
         Ok(c.disabled.iter().cloned().collect())
     }
 
+    fn request_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        lock(&self.active).entry(id.to_owned()).or_default().clone()
+    }
+
     pub(crate) fn run<T>(&self, id: &str, read: impl FnOnce() -> T) -> Option<(u64, T)> {
         let generation = self.generation(id)?;
-        let _active = lock(self.active.get(id)?);
+        let active = self.request_lock(id);
+        let _active = lock(&active);
         if self.generation(id) != Some(generation) {
             return None;
         }
@@ -95,7 +100,7 @@ impl Services {
     }
 
     pub(crate) fn set(&self, id: &str, enabled: bool) -> Result<bool, &'static str> {
-        if !self.active.contains_key(id) {
+        if !valid(id) {
             return Err("invalid_service");
         }
         let path = self.path.as_deref().ok_or(STORAGE)?;
@@ -142,15 +147,23 @@ pub(crate) async fn set_service_enabled(
     if window.label() != "main" {
         return Err("unavailable");
     }
-    let id = ids().find(|entry| *entry == id).ok_or("invalid_service")?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        let id = id.as_str();
+        if !providers::IDS.contains(&id) {
+            let root = state.profiles.root.get().ok_or("storage")?;
+            if !agy_accounts::valid_id(id)
+                || !agy_accounts::connected(root)?.iter().any(|s| s == id)
+            {
+                return Err("invalid_service");
+            }
+        }
         let services = &state.services;
         let _change = lock(&services.changes);
         if services.set(id, enabled)? {
             if !enabled {
                 web::pause(&app, id);
-                drop(lock(&services.active[id]));
+                drop(lock(&services.request_lock(id)));
             }
             lock(&state.cli).remove(id);
             lock(&state.web).remove(id);

@@ -67,8 +67,11 @@ pub enum State {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {
-    pub id: &'static str,
+    pub id: String,
     pub label: &'static str,
+    /// For the local account view only. Never include it in usage reports.
+    #[serde(skip)]
+    pub google_email: Option<String>,
     pub state: State,
     /// Subscription tier when the service reports it ("Max", "Pro", "Plus"…).
     pub plan: Option<String>,
@@ -91,10 +94,11 @@ pub struct ServiceStatus {
 }
 
 impl ServiceStatus {
-    fn new(id: &'static str, label: &'static str, state: State) -> Self {
+    fn new(id: impl Into<String>, label: &'static str, state: State) -> Self {
         ServiceStatus {
-            id,
+            id: id.into(),
             label,
+            google_email: None,
             state,
             plan: None,
             windows: Vec::new(),
@@ -459,9 +463,10 @@ pub fn mock_status() -> Vec<ServiceStatus> {
         resets_at: Some(now + resets_in),
         window_seconds: (secs > 0).then_some(secs),
     };
-    let mk = |id, label, plan: &str, windows| ServiceStatus {
-        id,
+    let mk = |id: &str, label, plan: &str, windows| ServiceStatus {
+        id: id.into(),
         label,
+        google_email: None,
         state: State::Mock,
         plan: Some(plan.to_string()),
         windows,
@@ -589,12 +594,23 @@ mod tests {
     #[test]
     fn mock_is_labelled_and_complete() {
         let all = mock_status();
-        assert_eq!(all.iter().map(|s| s.id).collect::<Vec<_>>(), IDS);
+        assert_eq!(all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), IDS);
         for s in &all {
             assert_eq!(s.state, State::Mock);
             assert!(s.has_numbers());
             assert!(s.max_used_percent().is_some());
         }
+    }
+
+    #[test]
+    fn usage_reports_keep_dynamic_ids_and_omit_google_email() {
+        let mut row = ServiceStatus::new(format!("ag{}", 12), ANTIGRAVITY_LABEL, State::Connected);
+        assert!(row.google_email.is_none());
+        let report = serde_json::to_value(&row).unwrap();
+        assert_eq!(report["id"], "ag12");
+        assert!(report.get("googleEmail").is_none());
+        row.google_email = Some("private@example.invalid".into());
+        assert_eq!(serde_json::to_value(&row).unwrap(), report);
     }
 
     #[test]

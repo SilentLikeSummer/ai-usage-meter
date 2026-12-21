@@ -106,7 +106,7 @@ pub fn fetch_antigravity() -> ServiceStatus {
 /// The Gemini CLI fallback, as the Antigravity row.
 fn fetch_from_gemini_cli() -> ServiceStatus {
     let mut st = super::gemini::fetch_gemini();
-    st.id = "antigravity";
+    st.id = "antigravity".into();
     st.label = ANTIGRAVITY_LABEL;
     st.source = "gemini_cli";
     st
@@ -515,11 +515,32 @@ fn fetch_from_agy(base: ServiceStatus) -> Option<ServiceStatus> {
         {
             continue;
         }
+        // A manual account switch may occur during the host query. Associate
+        // an address only if the same CLI confirms it on both sides.
+        let identity = || {
+            let output = run_with_timeout(&program, &["login", "--status"], AGY_TIMEOUT)?;
+            agy_accounts::parse_email(&output).ok()
+        };
+        let before = run_with_timeout(&program, &["--version"], AGY_TIMEOUT)
+            .filter(|version| agy_accounts::supports_status(version))
+            .and_then(|_| identity());
         let Some(out) = run_with_timeout(&program, &["usage", "--json"], AGY_TIMEOUT) else {
             continue;
         };
-        // Whatever the CLI found, one answer is enough: don't run a second copy.
+        let google_email = if let Some(email) = before {
+            if identity().as_deref() != Some(email.as_str()) {
+                return Some(ServiceStatus::new(
+                    "antigravity",
+                    ANTIGRAVITY_LABEL,
+                    State::Expired,
+                ));
+            }
+            Some(email)
+        } else {
+            None
+        };
         return parse_agy_usage(&out).map(|(windows, plan)| ServiceStatus {
+            google_email,
             state: State::Connected,
             plan,
             windows,

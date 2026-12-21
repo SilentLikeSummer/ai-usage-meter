@@ -1,6 +1,6 @@
 // This optional history is independent from the short-lived ETA samples.
 // Each local calendar day retains a single minimum per service and window.
-import { store, settings, accent, esc, fmtAgo, hasNumbers, headline, enabledIds, LABEL } from "../state.js";
+import { store, settings, accent, esc, fmtAgo, hasNumbers, headline, enabledIds, serviceLabel, identityHtml } from "../state.js";
 import { t } from "../i18n.js";
 
 const KEY = "quotaDailyMinima";
@@ -86,7 +86,12 @@ function dataSource(s) {
 }
 
 export function renderInsights() {
-  if (!panel().open) return;
+  const identity = document.getElementById("history-identity");
+  if (!panel().open) {
+    document.getElementById("health").replaceChildren();
+    identity.textContent = "";
+    return;
+  }
   const rows = store.status;
   const active = enabledIds();
   document.getElementById("health").innerHTML = rows.map(s => {
@@ -94,13 +99,16 @@ export function renderInsights() {
       ? `<span data-age="${Number(s.fetchedAt)}">${esc(fmtAgo(s.fetchedAt))}</span>` : "";
     const source = hasNumbers(s) ? dataSource(s) : "—";
     return `<div class="health-row">
-      <div><b>${esc(s.label)}</b><span>${esc(source)}</span></div>
+      <div><b>${esc(s.label)}</b>${identityHtml(s.id)}<span>${esc(source)}</span></div>
       <div><strong class="${s.stale || !hasNumbers(s) || s.limitReached ? "attention" : ""}">${esc(statusText(s))}</strong>${age}</div>
     </div>`;
   }).join("") || esc(t(active.length ? "loading" : "noServices"));
 
   document.getElementById("weekly-history").hidden = !settings.daily;
-  if (!settings.daily) return;
+  if (!settings.daily) {
+    identity.textContent = "";
+    return;
+  }
   const data = readDaily();
   const days = week(Date.now());
   const select = document.getElementById("history-window");
@@ -115,7 +123,7 @@ export function renderInsights() {
   const current = select.value;
   const options = [...keys].map(key => {
     const [id, kind] = key.split("/");
-    return `<option value="${esc(key)}">${esc(LABEL[id])} · ${esc(t("win")[kind] || kind)}</option>`;
+    return `<option value="${esc(key)}">${esc(serviceLabel(id))} · ${esc(t("win")[kind] || kind)}</option>`;
   }).join("");
   if (select.innerHTML !== options) {
     select.innerHTML = options;
@@ -127,6 +135,7 @@ export function renderInsights() {
   }
   select.hidden = !keys.size;
   const key = select.value;
+  identity.textContent = store.agIdentities.get(key.split("/")[0]) || "";
   const chart = document.getElementById("history-bars");
   chart.style.setProperty("--ink-bar", accent(key.split("/")[0]));
   chart.innerHTML = days.map(day => {

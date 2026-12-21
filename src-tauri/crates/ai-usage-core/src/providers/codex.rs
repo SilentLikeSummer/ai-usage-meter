@@ -524,8 +524,9 @@ fn parse_codex_session_line(v: &serde_json::Value, now: i64) -> Option<ServiceSt
         .filter(|p| !p.is_empty())
         .map(title_case);
     Some(ServiceStatus {
-        id: "codex",
+        id: "codex".into(),
         label: CODEX_LABEL,
+        google_email: None,
         state: State::Connected,
         plan,
         windows,

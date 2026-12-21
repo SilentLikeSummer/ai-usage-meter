@@ -18,9 +18,10 @@ const REPO = "https://github.com/TTNAN/ai-usage-meter";
 const ORDER = ["claude", "codex", "grok", "antigravity", "copilot"];
 // Keep the default rows (including their loading skeletons) independent of
 // optional sign-ins. Each slot has its own key for readings and preferences.
-const AG_SLOTS = ["ag1", "ag2", "ag3"];
-const ALL_IDS = [...ORDER, ...AG_SLOTS];
-const brand = id => AG_SLOTS.includes(id) ? "antigravity" : id;
+// Match the native canonical positive u64 without rounding through Number.
+const isAgProfile = id => typeof id === "string" && /^ag[1-9]\d{0,19}$/.test(id)
+  && (id.length < 22 || id <= "ag18446744073709551615");
+const brand = id => isAgProfile(id) ? "antigravity" : id;
 
 // v0.9 renamed the Gemini row to Antigravity (Gemini CLI is now its fallback
 // source). Whatever was saved under the old id — a picked colour, the trend
@@ -42,11 +43,11 @@ const ACCENT_VAR = {
   codex: "--c-codex",
   grok: "--c-grok",
   antigravity: "--c-antigravity",
-  ...Object.fromEntries(AG_SLOTS.map(id => [id, "--c-" + id])),
   copilot: "--c-copilot",
 };
 const ACCENT_FALLBACK = "--c-neutral";
-const accent = (id) => `var(${ACCENT_VAR[id] || ACCENT_FALLBACK})`;
+const colorVariable = id => isAgProfile(id) ? "--c-" + id : ACCENT_VAR[id] || ACCENT_FALLBACK;
+const accent = id => `var(${colorVariable(id)}, var(--c-antigravity))`;
 
 // Brand marks that carry their own colours (Antigravity's full-colour arch)
 // are drawn as images; every other mark is a white glyph cut out with a mask.
@@ -78,7 +79,7 @@ const CLI = {
 };
 
 const LABEL = { claude: "Claude", codex: "ChatGPT", grok: "Grok", antigravity: "Antigravity", copilot: "Copilot" };
-AG_SLOTS.forEach((id, i) => { LABEL[id] = "Antigravity " + (i + 1); });
+const serviceLabel = id => isAgProfile(id) ? "Antigravity " + id.slice(2) : LABEL[id];
 
 // Settings → Antigravity data: Auto (Antigravity, else Gemini CLI), or one of them.
 const AG_SOURCES = ["auto", "antigravity", "gemini_cli"];
@@ -116,6 +117,7 @@ const store = {
   lastUpdate: null,  // when the latest reading landed (ms)
   webLogins: [],     // services signed in through this app
   agAccounts: null,  // null until the app confirms which slots are connected
+  agIdentities: new Map(), // display only, never serialized or used as a service key
   agPending: null,
   disabledServices: PREVIEW ? [] : null, // A missing native preference must not enable every service.
   servicePending: null,
@@ -125,6 +127,24 @@ const store = {
 const serviceIds = () => [...ORDER, ...(store.agAccounts || [])];
 const serviceEnabled = id => store.disabledServices !== null && !store.disabledServices.includes(id);
 const enabledIds = () => serviceIds().filter(serviceEnabled);
+
+// Only the verified, in-memory identity snapshot can supply display text.
+// An event may arrive while an add is still waiting for its list of ids.
+function setAgIdentities(payload) {
+  const next = new Map();
+  for (const [id, email] of Object.entries(payload || {})) {
+    if (id !== "antigravity" && !(isAgProfile(id) && (!store.agAccounts ||
+      store.agPending === "add" || store.agAccounts.includes(id)))) continue;
+    if (typeof email === "string" && email.length <= 254 && /^[^\s<>@]+@[^\s<>@]+$/.test(email)
+        && !/[\p{Cc}\p{Bidi_Control}]/u.test(email)) next.set(id, email);
+  }
+  store.agIdentities = next;
+}
+
+function identityHtml(id) {
+  const email = store.agIdentities.get(id);
+  return email ? `<bdi class="ag-email" dir="ltr">${esc(email)}</bdi>` : "";
+}
 
 const settings = {
   // Which shape the window takes: the rings popover, or the dock panel.
@@ -537,7 +557,8 @@ function loadColors() {
     raw = {};
   }
   const out = {};
-  for (const id of ALL_IDS) {
+  for (const id of Object.keys(raw)) {
+    if (!ORDER.includes(id) && !isAgProfile(id)) continue;
     const v = raw[id];
     if (typeof v === "string" && HEX.test(v)) out[id] = v.toLowerCase();
   }
@@ -551,7 +572,9 @@ function saveColors() {
 /** The colour a service is drawn in right now — picked, or the theme default. */
 function effectiveColor(id) {
   if (serviceColors[id]) return serviceColors[id];
-  const v = getComputedStyle(document.documentElement).getPropertyValue(ACCENT_VAR[id] || "").trim();
+  const style = getComputedStyle(document.documentElement);
+  const v = style.getPropertyValue(colorVariable(id)).trim() ||
+    style.getPropertyValue(colorVariable(brand(id))).trim();
   // The stylesheet paints one neutral per theme; this is that value for the
   // face currently shown, for the case where the variable cannot be read.
   const neutral = effectiveTheme() === "light" ? "#71717a" : "#9a9aa2";
@@ -598,9 +621,9 @@ function inkFor(accent, bg) {
 
 function applyColors() {
   const root = document.documentElement;
-  for (const id of ALL_IDS) {
-    if (serviceColors[id]) root.style.setProperty(ACCENT_VAR[id], serviceColors[id]);
-    else root.style.removeProperty(ACCENT_VAR[id]);
+  for (const id of serviceIds()) {
+    if (serviceColors[id]) root.style.setProperty(colorVariable(id), serviceColors[id]);
+    else root.style.removeProperty(colorVariable(id));
   }
   syncColorRows();
   syncDockColors();
@@ -634,7 +657,8 @@ function syncTrayColors() {
 }
 
 export {
-  REPO, ORDER, AG_SLOTS, ALL_IDS, brand, clearSlotHistory, ACCENT_VAR, ACCENT_FALLBACK, accent, TILE_IMG, tileGlyph, TILE_BG,
+  REPO, ORDER, isAgProfile, brand, clearSlotHistory, ACCENT_VAR, ACCENT_FALLBACK, accent, TILE_IMG, tileGlyph, TILE_BG,
+  serviceLabel, setAgIdentities, identityHtml,
   serviceIds, serviceEnabled, enabledIds,
   PRESETS, HEX, CLI, LABEL, WEB_IDS, TAURI, PREVIEW, params, store, settings,
   THEMES, effectiveTheme, applyTheme, normalizeOpacity, applyOpacity,

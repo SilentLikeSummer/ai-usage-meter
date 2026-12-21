@@ -57,7 +57,7 @@ pub(crate) struct AppState {
     /// What the popover shows: the CLI result merged with the web result.
     pub(crate) cache: Mutex<Vec<ServiceStatus>>,
     /// Latest result per service from the CLI logins.
-    pub(crate) cli: Mutex<HashMap<&'static str, ServiceStatus>>,
+    pub(crate) cli: Mutex<HashMap<String, ServiceStatus>>,
     /// Latest result per service from the in-app web sign-in.
     pub(crate) web: Mutex<HashMap<&'static str, ServiceStatus>>,
     pub(crate) web_logins: Mutex<HashSet<String>>,
@@ -67,7 +67,7 @@ pub(crate) struct AppState {
     /// Which generation of hidden worker each site is on, so a deferred close
     /// after a report can't take down a window a newer poll just took over.
     pub(crate) web_worker_epoch: Mutex<HashMap<&'static str, u64>>,
-    pub(crate) last_fetch: Mutex<HashMap<&'static str, i64>>,
+    pub(crate) last_fetch: Mutex<HashMap<String, i64>>,
     /// Tray icon rectangle (physical px) from the last click, for anchoring.
     pub(crate) anchor: Mutex<Option<(f64, f64, f64, f64)>>,
     /// "icon" (bars only) or "percent" (bars + tightest % in the menu bar).
@@ -386,7 +386,8 @@ fn main() {
             set_custom_colors,
             set_window_picks,
             accounts::antigravity_accounts,
-            accounts::antigravity_login,
+            accounts::antigravity_identities,
+            accounts::antigravity_add,
             accounts::antigravity_disconnect,
             set_antigravity_source,
             set_gemini_renewal,

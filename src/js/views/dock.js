@@ -3,7 +3,7 @@
 // quiet controls. The window is exactly as wide as its tiles.
 
 import {
-  store, settings, enabledIds, AG_SLOTS, brand, LABEL, WEB_IDS, TILE_BG, tileGlyph, inkFor, serviceColors, hasNumbers,
+  store, settings, enabledIds, identityHtml, serviceLabel, brand, WEB_IDS, TILE_BG, tileGlyph, inkFor, serviceColors, hasNumbers,
   peakUsed, tightest, fmtAgo, shown, headline, esc, sparkline, etaSeconds, fitWindow, invoke,
   PREVIEW, setColor, resetColor, resetAllColors, windowTag, cycleWindow,
 } from "../state.js";
@@ -19,7 +19,7 @@ import { getUpdate, updateUrl } from "../update.js";
 // the original's too: ChatGPT, Claude, Grok, Antigravity, Copilot.
 
 const DOCK_ORDER = ["codex", "claude", "grok", "antigravity", "copilot"];
-const dockIds = () => [...DOCK_ORDER, ...AG_SLOTS];
+const dockIds = () => [...DOCK_ORDER, ...(store.agAccounts || [])];
 const DOCK_TILE = {
   codex: "tile-chatgpt",
   claude: "tile-claude",
@@ -49,7 +49,7 @@ function dockRows() {
   const order = dockIds();
   if (!store.status.length) {
     const ids = enabledIds();
-    return order.filter(id => ids.includes(id)).map(id => ({ id, label: LABEL[id], state: "loading", windows: [] }));
+    return order.filter(id => ids.includes(id)).map(id => ({ id, label: serviceLabel(id), state: "loading", windows: [] }));
   }
   return visibleRows()
     .slice()
@@ -145,7 +145,7 @@ function renderDock() {
   if (off && !document.getElementById("colorbar").hidden) showDockColorbar(false);
   dock.innerHTML = rows.map(dockCell).join("");
   const names = document.getElementById("dock-names");
-  if (names) names.innerHTML = rows.map((s) => `<span>${esc(s.label)}</span>`).join("");
+  if (names) names.innerHTML = rows.map(s => `<span>${esc(s.label)}${identityHtml(s.id)}</span>`).join("");
   const panel = document.getElementById("panel");
   panel.dataset.count = String(rows.length);
   panel.style.setProperty("--cells", String(Math.max(1, rows.length)));
@@ -180,8 +180,8 @@ function renderDockChips() {
         : st === "changed" ? t("changedShort")
         : t("notConnectedShort");
       return `<button class="chip${st === "connected" || st === "signed-in" ? " on" : ""}" type="button" data-login="${s.id}" title="${esc(
-        LABEL[s.id]
-      )}"><span class="dot"></span>${esc(LABEL[s.id])} · ${esc(state)}</button>`;
+        serviceLabel(s.id)
+      )}"><span class="dot"></span>${esc(serviceLabel(s.id))} · ${esc(state)}</button>`;
     })
     .join("");
 }
@@ -190,14 +190,15 @@ function dockColorItem(s) {
   const id = s.id;
   return `<div class="cb-item" data-color="${id}">
       <div class="cb-top">
-        <span class="cb-name">${esc(LABEL[id])}</span>
+        <span class="cb-name">${esc(serviceLabel(id))}</span>
         <button class="cb-reset" type="button" data-reset-color title="${esc(t("reset"))}">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4M3.2 2.2v2.9h2.9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       </div>
+      <bdi class="ag-email" dir="ltr"></bdi>
       <div class="cb-mid">
         <label class="cb-swatch" title="${esc(t("pick"))}"><input type="color" data-color-input aria-label="${esc(
-          LABEL[id]
+          serviceLabel(id)
         )} ${esc(t("pick"))}"></label>
         <span class="cb-hex" data-hex></span>
       </div>
@@ -221,6 +222,7 @@ function renderDockColorbar() {
 function syncDockColorbar() {
   document.querySelectorAll("#cb-grid .cb-item").forEach((item) => {
     const id = item.dataset.color;
+    item.querySelector(".ag-email").textContent = store.agIdentities.get(id) || "";
     const hex = serviceColors[id] || DOCK_ACCENT[brand(id)] || "#9a9aa2";
     item.querySelector("[data-hex]").textContent = hex.toUpperCase();
     item.querySelector(".cb-swatch").style.setProperty("--sw", hex);

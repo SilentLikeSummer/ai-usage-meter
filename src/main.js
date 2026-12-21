@@ -3,7 +3,8 @@
 // update that comes back. Plain ESM, no bundler.
 
 import {
-  REPO, store, settings, serviceEnabled, enabledIds, AG_SLOTS, TAURI, PREVIEW, params, invoke, demoStatus,
+  REPO, store, settings, serviceEnabled, enabledIds, isAgProfile, serviceLabel,
+  setAgIdentities, TAURI, PREVIEW, params, invoke, demoStatus,
   recordHistory, seedDemoHistory, applyColors, applyTheme, THEMES, fmtReset, fmtDur, fmtAgo,
   normalizeOpacity, applyOpacity, fitWindow, cycleWindow, syncWindowPicks,
 } from "./js/state.js";
@@ -46,9 +47,10 @@ function setStatus(next) {
   if (!Array.isArray(next)) return;
   latestReport = next.filter(s =>
     (serviceEnabled(s.id) || store.servicePending === s.id) &&
-    (!AG_SLOTS.includes(s.id) || !store.agAccounts || store.agAccounts.includes(s.id) || store.agPending === s.id));
+    (!isAgProfile(s.id) || !store.agAccounts || store.agAccounts.includes(s.id) || store.agPending === "add"));
   const active = enabledIds();
-  next = latestReport.filter(s => active.includes(s.id));
+  next = latestReport.filter(s => active.includes(s.id))
+    .map(s => isAgProfile(s.id) || s.id === "antigravity" ? { ...s, label: serviceLabel(s.id) } : s);
   store.status = next;
   store.lastUpdate = Math.max(0, ...next.filter(s => !s.stale && s.windows?.length)
     .map(s => Number(s.fetchedAt) * 1000 || 0));
@@ -66,8 +68,8 @@ async function refresh() {
   try {
     if (PREVIEW) setStatus(demoStatus(params.get("state")));
     else setStatus(await invoke("refresh_status"));
-  } catch (e) {
-    console.error(e);
+  } catch (_) {
+    // A later usage event will restore the panel. Don't log native errors.
   } finally {
     // Let the spinner complete a turn so a fast refresh still reads as one.
     setTimeout(() => {
@@ -349,10 +351,26 @@ async function boot() {
   invoke("set_codex_renewal", { enabled: settings.codexRenew }).catch(() => {});
   syncWindowPicks();
   syncLang();
-  TAURI.event.listen("usage", (e) => setStatus(e.payload));
+  function identities(payload) {
+    setAgIdentities(payload);
+    renderAccounts();
+    renderColorRows();
+    render();
+  }
+  await TAURI.event.listen("antigravity-identities", e => identities(e.payload), { target: "main" });
+  const before = store.agIdentities;
+  invoke("antigravity_identities").then(payload => {
+    if (store.agIdentities === before) identities(payload);
+  }).catch(() => {});
+  let receivedUsage = false;
+  await TAURI.event.listen("usage", (e) => {
+    receivedUsage = true;
+    setStatus(e.payload);
+  });
   TAURI.event.listen("web-logins", (e) => { store.webLogins = e.payload || []; renderAccounts(); render(); });
   TAURI.event.listen("popover-shown", () => { showView("usage"); renderRings(); renderDock(); });
-  setStatus(await invoke("get_status").catch(() => []));
+  const cached = await invoke("get_status").catch(() => []);
+  if (!receivedUsage) setStatus(cached);
 }
 
 boot();

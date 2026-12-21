@@ -128,6 +128,11 @@ html[data-theme="light"] .panel[data-view="dock"]:not(.settings-open) {
   width: calc(var(--cells) * 146px + 36px);
 }
 .wide-dock .view-dock .cb-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.view-dock .ag-email { color: var(--dock-ink-2); font-size: 10.5px; }
+.view-dock .names { max-height: 190px; overflow-y: auto; }
+.view-dock .logins { max-height: 130px; overflow-y: auto; }
+.view-dock .cb-grid { max-height: 180px; overflow-y: auto; }
+.view-dock .cb-item { min-width: 0; overflow-wrap: anywhere; }
 
 /* The pill row above the tray: numbers on the left, the view switch beside
    it, both drawn as the same pill so the pair reads as one control. */

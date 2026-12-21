@@ -54,9 +54,8 @@ pub(crate) fn on_wayland() -> bool {
 /// What is left in the window the user picked for this service in the app
 /// (by default the binding one — least left), as the row and the dock show it.
 pub(crate) fn left_percent(s: &ServiceStatus, picks: &WindowPicks) -> Option<f64> {
-    if s.has_numbers() && !(s.stale && ai_usage_core::providers::agy_accounts::IDS.contains(&s.id))
-    {
-        s.binding_window(picks.get(s.id).map(String::as_str))
+    if s.has_numbers() && !(s.stale && ai_usage_core::providers::agy_accounts::valid_id(&s.id)) {
+        s.binding_window(picks.get(&s.id).map(String::as_str))
             .map(|w| (100.0 - w.used_percent).max(0.0))
     } else {
         None
@@ -92,7 +91,7 @@ pub(crate) fn update_tray(app: &AppHandle, status: &[ServiceStatus]) {
     let picks = lock(&app.state::<AppState>().window_picks).clone();
     let items: Vec<_> = status
         .iter()
-        .map(|s| (s.id, left_percent(s, &picks)))
+        .map(|s| (s.id.as_str(), left_percent(s, &picks)))
         .collect();
     let ids = tray_icon::pick_slots(&items);
     let left: [Option<f64>; tray_icon::SLOTS] = std::array::from_fn(|i| {

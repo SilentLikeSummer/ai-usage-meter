@@ -373,14 +373,16 @@ const TAURI_STUB = `(() => {
           if (window.__AG_ERROR__) throw window.__AG_ERROR__;
           return window.__AG_IDS__ || [];
         }
-        if (cmd === "antigravity_login" || cmd === "antigravity_disconnect") {
+        if (cmd === "antigravity_identities") return window.__AG_EMAILS__ || {};
+        if (cmd === "antigravity_add" || cmd === "antigravity_disconnect") {
           return new Promise((resolve, reject) => { window.__AG_ACTION__ = { resolve, reject }; });
         }
         return null;
       },
     },
     event: {
-      listen: (name, cb) => {
+      listen: (name, cb, options) => {
+        if (name === "antigravity-identities" && options?.target !== "main") return;
         (events[name] || (events[name] = [])).push(cb);
         return Promise.resolve(() => {});
       },
@@ -440,7 +442,7 @@ test.describe("the web-logins event", () => {
 });
 
 test.describe("independent Antigravity accounts", () => {
-  const button = id => '[data-ag-slot="' + id + '"]';
+  const button = id => '[data-ag-remove="' + id + '"]';
   const row = id => '#services .svc.' + id;
   const reading = (id, usedPercent, delay) => ({
     id, label: id.startsWith("ag") ? "Antigravity " + id.slice(2) : id,
@@ -471,36 +473,74 @@ test.describe("independent Antigravity accounts", () => {
     await expect(page.locator("#services .svc")).toHaveCount(5);
   });
 
-  test("empty slots stay hidden, login is serialized and errors are localized", async ({ page }) => {
+  test("empty list offers add, login is serialized and errors are localized", async ({ page }) => {
     await open(page, []);
     await expect(page.locator("#services .svc")).toHaveCount(5);
     await expect(page.locator("#dock .cell")).toHaveCount(5);
     await page.click("#settings-btn");
-    await expect(page.locator("[data-ag-slot]")).toHaveCount(3);
+    await expect(page.locator("[data-ag-remove]")).toHaveCount(0);
     await expect(page.locator("#ag-accounts")).toContainText("1.5.28");
-    await page.click(button("ag2"));
-    await expect(page.locator(button("ag1"))).toBeDisabled();
-    await expect(page.locator(button("ag2"))).toContainText("登录中");
-    await expect(page.locator(button("ag3"))).toBeDisabled();
-    expect(await page.evaluate(() => window.__CALLS__.filter(c => c.cmd === "antigravity_login")))
-      .toEqual([{ cmd: "antigravity_login", args: { id: "ag2" } }]);
+    await page.click("#ag-add");
+    await expect(page.locator("#ag-add")).toBeDisabled();
+    await expect(page.locator("#ag-add")).toContainText("登录中");
+    expect(await page.evaluate(() => window.__CALLS__.filter(c => c.cmd === "antigravity_add")))
+      .toEqual([{ cmd: "antigravity_add", args: {} }]);
     await page.evaluate(() => window.__AG_ACTION__.reject("isolation_failed"));
     await expect(page.locator("#ag-accounts [role=alert]")).toContainText("隔离");
-    await expect(page.locator(button("ag1"))).toBeEnabled();
-    await page.click(button("ag2"));
+    await expect(page.locator("#ag-add")).toBeEnabled();
+    await page.click("#ag-add");
     await page.evaluate(() => window.__AG_ACTION__.reject("untrusted backend detail"));
     await expect(page.locator("#ag-accounts [role=alert]")).not.toContainText("untrusted");
-    await page.click(button("ag2"));
+    await page.click("#ag-add");
     // The usage event may arrive before the command promise settles.
     await emit(page, "usage", originals.concat(extra[1]));
     await page.evaluate(() => window.__AG_ACTION__.resolve(["ag2"]));
-    await expect(page.locator(button("ag2"))).toHaveText("退出登录");
+    await expect(page.locator(button("ag2"))).toHaveText("移除");
     await page.click("#back");
     await expect(page.locator("#services .svc")).toHaveCount(6);
     await expect(page.locator(row("ag2") + " .svc-value")).toContainText("32%");
   });
 
-  test("independent quotas, resets, picks and history survive another slot signing out", async ({ page }) => {
+  test("a fourth account accepts early usage and identity events without persisting addresses", async ({ page }) => {
+    const address = ["sample+" + "a".repeat(52), "example.invalid"].join("@");
+    const original = ["original", "example.invalid"].join("@");
+    await page.addInitScript(email => { window.__AG_EMAILS__ = { antigravity: email }; }, original);
+    await open(page, ["ag1", "ag2", "ag3"]);
+    await expect(page.locator(row("antigravity"))).toContainText(original);
+    await page.click("#settings-btn");
+    await page.click("#ag-add");
+    await emit(page, "antigravity-identities", { ag25: address, antigravity: original,
+      ag2: '<img src=x onerror=alert(1)>', codex: address });
+    await emit(page, "usage", originals.concat(extra, reading("ag25", 15, 4000)));
+    await expect(page.locator(row("ag25"))).toHaveCount(0);
+    await page.evaluate(() => window.__AG_ACTION__.resolve(["ag1", "ag2", "ag3", "ag25"]));
+    await expect(page.locator("#ag-slots")).toContainText(address);
+    await expect(page.locator("#service-list")).toContainText(address);
+    await expect(page.locator("#color-rows")).toContainText(address);
+    await expect(page.locator("#service-list input")).toHaveCount(9);
+    await expect(page.locator("#ag-slots img[onerror]")).toHaveCount(0);
+    await expect(page.locator(row("codex"))).not.toContainText(address);
+    await page.click("#insights summary");
+    await expect(page.locator("#health")).toContainText(address);
+    await page.locator("#save-daily").check();
+    await page.locator('[data-service="ag25"]').uncheck();
+    await expect(page.locator(row("ag25"))).toHaveCount(0);
+    await expect(page.locator(button("ag25"))).toBeEnabled();
+    await page.locator('[data-service="ag25"]').check();
+    await emit(page, "usage", originals.concat(extra, reading("ag25", 15, 4000)));
+    await page.click("#back");
+    await expect(page.locator(row("ag25"))).toContainText(address);
+    await expect(page.locator(row("ag25") + " .svc-value")).toContainText("85%");
+    await page.click('.bottom [data-view="dock"]');
+    await expect(page.locator("#dock-names")).toContainText(address);
+    expect(await page.locator("#dock-names .ag-email").last().evaluate(el =>
+      el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+    expect(await page.evaluate(() => JSON.stringify([localStorage, window.__CALLS__]))).not.toContain(address);
+    expect(await page.evaluate(() => [...document.querySelectorAll("*")].some(el =>
+      [...el.attributes].some(a => a.value.includes("@"))))).toBe(false);
+  });
+
+  test("independent quotas, resets, picks and history survive confirmed removal", async ({ page }) => {
     await open(page, ["ag1", "ag2", "ag3"]);
     await expect(page.locator("#services .svc")).toHaveCount(8);
     await expect(page.locator("#rings [data-ring]")).toHaveCount(8);
@@ -521,10 +561,15 @@ test.describe("independent Antigravity accounts", () => {
     await page.click("#insights summary");
     await page.locator("#save-daily").check();
     await page.click(button("ag2"));
+    await expect(page.locator("#ag-slots")).toContainText("不撤销 Google 授权");
+    await page.click("[data-ag-cancel]");
+    expect(await page.evaluate(() => window.__CALLS__.some(c => c.cmd === "antigravity_disconnect"))).toBe(false);
+    await page.click(button("ag2"));
+    await page.click('[data-ag-confirm="ag2"]');
     expect(await page.evaluate(() => window.__CALLS__.filter(c => c.cmd === "antigravity_disconnect")))
       .toEqual([{ cmd: "antigravity_disconnect", args: { id: "ag2" } }]);
     await page.evaluate(() => window.__AG_ACTION__.resolve(["ag1", "ag3"]));
-    await expect(page.locator(button("ag2"))).toHaveText("登录");
+    await expect(page.locator(button("ag2"))).toHaveCount(0);
     // A delayed response must not reinstate the removed slot.
     await emit(page, "usage", originals.concat(extra));
     await expect(page.locator("#dock .cell")).toHaveCount(7);
@@ -944,8 +989,8 @@ test.describe("service visibility and polling", () => {
     await page.click("#settings-btn");
     await expect(page.locator("#service-list input")).toHaveCount(7);
     await expect(page.locator(toggle("ag2"))).not.toBeChecked();
-    await expect(page.locator('[data-ag-slot="ag2"]')).toHaveText("退出登录");
-    await expect(page.locator('[data-ag-slot="ag2"]')).toBeEnabled();
+    await expect(page.locator('[data-ag-remove="ag2"]')).toHaveText("移除");
+    await expect(page.locator('[data-ag-remove="ag2"]')).toBeEnabled();
     await expect(page.locator('[data-acct="grok"]')).toBeDisabled();
     await expect(page.locator("#codex-renew")).toBeDisabled();
     await page.click("#insights summary");
@@ -961,7 +1006,7 @@ test.describe("service visibility and polling", () => {
     await emit(page, "usage", builtins.concat(["ag1", "ag2"]).map(usage));
     await expect(page.locator("#services .svc.ag1")).toHaveCount(1);
     await expect(page.locator("#services .svc.ag2")).toHaveCount(0);
-    expect(await page.evaluate(() => window.__CALLS__.some(c => ["web_login", "antigravity_login"].includes(c.cmd)))).toBe(false);
+    expect(await page.evaluate(() => window.__CALLS__.some(c => ["web_login", "antigravity_add"].includes(c.cmd)))).toBe(false);
   });
 
   test("all off skips refresh, has no skeletons and allows recovery from Dock", async ({ page }) => {

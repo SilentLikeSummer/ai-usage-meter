@@ -73,13 +73,13 @@ const NEUTRAL_ACCENT: [u8; 3] = [0x9A, 0x9A, 0xA2];
 
 /// Which services the three bars stand for, tightest remaining quota first.
 /// Slots left over fall back to Claude / Codex / Grok, then stay empty.
-pub fn pick_slots(items: &[(&'static str, Option<f64>)]) -> [Option<&'static str>; SLOTS] {
-    let mut live: Vec<(&'static str, f64)> = items
+pub fn pick_slots<'a>(items: &[(&'a str, Option<f64>)]) -> [Option<&'a str>; SLOTS] {
+    let mut live: Vec<(&str, f64)> = items
         .iter()
         .filter_map(|(id, left)| left.map(|l| (*id, l)))
         .collect();
     live.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let mut slots: [Option<&'static str>; SLOTS] = [None; SLOTS];
+    let mut slots = [None; SLOTS];
     for (slot, (id, _)) in slots.iter_mut().zip(live) {
         *slot = Some(id);
     }
@@ -385,6 +385,15 @@ mod tests {
         assert_eq!(parse_hex("#12345"), None, "wrong length");
         assert_eq!(parse_hex("#12345g"), None, "not hex");
         assert_eq!(parse_hex(""), None);
+    }
+
+    #[test]
+    fn slots_can_borrow_dynamic_profile_ids() {
+        let profile = String::from("ag12");
+        let ids = pick_slots(&[(profile.as_str(), Some(8.0)), ("codex", Some(20.0))]);
+        assert_eq!(ids, [Some("ag12"), Some("codex"), None]);
+        let px = render([Some(8.0), Some(20.0), None], ids, true, &no_custom());
+        assert_eq!(px.len(), (SIZE * SIZE * 4) as usize);
     }
 
     #[test]

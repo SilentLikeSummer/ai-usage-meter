@@ -2,8 +2,8 @@
 // the switches, each bound once here so the entry file stays a wiring diagram.
 
 import {
-  store, settings, serviceIds, serviceEnabled, enabledIds, AG_SLOTS, brand, clearSlotHistory,
-  LABEL, PRESETS, serviceColors, effectiveColor,
+  store, settings, serviceIds, serviceEnabled, enabledIds, isAgProfile, brand, clearSlotHistory,
+  serviceLabel, identityHtml, PRESETS, serviceColors, effectiveColor, applyColors,
   setColor, resetColor, resetAllColors, tileGlyph, esc, invoke, PREVIEW, applyTheme,
   normalizeOpacity, applyOpacity,
 } from "../state.js";
@@ -25,17 +25,18 @@ function renderColorRows() {
   box.innerHTML = ids.map(
     (id) => `<div class="color-row" data-color="${id}">
       <span class="tile ${brand(id)}">${tileGlyph(id)}</span>
-      <span class="color-name">${esc(LABEL[id])}</span>
+      <span class="color-name">${esc(serviceLabel(id))}</span>
       <span class="color-hex" data-hex></span>
       <span class="presets">${PRESETS.map(
         (p) => `<button class="preset" type="button" data-preset="${p}" style="--p:${p}" title="${p.toUpperCase()}"></button>`
       ).join("")}</span>
       <label class="swatch" title="${esc(t("pick"))}">
-        <input type="color" data-color-input aria-label="${esc(LABEL[id])} ${esc(t("pick"))}">
+        <input type="color" data-color-input aria-label="${esc(serviceLabel(id))} ${esc(t("pick"))}">
       </label>
       <button class="color-reset" type="button" data-reset-color title="${esc(t("reset"))}">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4M3.2 2.2v2.9h2.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
+      ${identityHtml(id)}
     </div>`
   ).join("");
   syncColorRows();
@@ -99,10 +100,13 @@ function renderServiceSettings() {
     list.dataset.ids = ids.join();
     list.innerHTML = ids.map(id => `<label>
       <input type="checkbox" data-service="${id}" aria-describedby="service-hint">
-      ${esc(LABEL[id])}</label>`).join("");
+      <span>${esc(serviceLabel(id))}<bdi class="ag-email" dir="ltr"></bdi></span></label>`).join("");
   }
   for (const input of list.querySelectorAll("input")) {
     const id = input.dataset.service;
+    const email = store.agIdentities.get(id) || "";
+    input.parentElement.classList.toggle("with-identity", !!email);
+    input.nextElementSibling.querySelector(".ag-email").textContent = email;
     if (store.servicePending !== id) input.checked = serviceEnabled(id);
     input.disabled = !store.disabledServices || !!store.servicePending || !!store.agPending;
   }
@@ -154,74 +158,87 @@ function bindServiceSettings(onChange) {
 }
 
 let accountError = null;
+let removeTarget = null;
 
 function renderAntigravityAccounts() {
   const box = document.getElementById("ag-slots");
-  if (!box.childElementCount) {
-    box.innerHTML = AG_SLOTS.map(id => `<div class="setting acct">
+  const add = document.getElementById("ag-add");
+  const busy = PREVIEW || !!store.agPending || !!store.servicePending;
+  add.disabled = busy || !store.disabledServices || (!store.agAccounts && !accountError);
+  add.textContent = t(store.agPending === "add" ? "agSigningIn" :
+    !store.agAccounts && accountError ? "agRetry" : "agAdd");
+  const disabled = busy ? " disabled" : "";
+  box.innerHTML = (store.agAccounts || []).map(id => {
+    const label = serviceLabel(id);
+    const confirm = removeTarget === id;
+    return `<div class="setting acct">
       <span class="acct-name"><span class="tile antigravity">${tileGlyph(id)}</span>
-        <b>${esc(LABEL[id])}</b></span>
-      <button class="pill" type="button" data-ag-slot="${id}" aria-describedby="ag-hint"></button>
-    </div>`).join("");
-  }
-  for (const b of box.querySelectorAll("[data-ag-slot]")) {
-    const id = b.dataset.agSlot;
-    const signedIn = store.agAccounts?.includes(id);
-    const pending = store.agPending === id;
-    const key = pending ? (signedIn ? "agSigningOut" : "agSigningIn")
-      : accountError && !store.agAccounts ? "agRetry" : signedIn ? "agSignOut" : "signIn";
-    b.textContent = t(key);
-    b.setAttribute("aria-label", LABEL[id] + " · " + t(key));
-    b.classList.toggle("on", !!signedIn);
-    b.disabled = PREVIEW || !!store.agPending || !!store.servicePending ||
-      (!signedIn && !serviceEnabled(id)) || (!store.agAccounts && !accountError);
-  }
+        <span><b>${esc(label)}</b>${identityHtml(id)}</span></span>
+      ${confirm ? `<div class="ag-confirm">
+        <p>${esc(t("agRemoveHint"))}</p>
+        <button class="pill" type="button" data-ag-cancel${disabled}>${esc(t("agCancel"))}</button>
+        <button class="pill" type="button" data-ag-confirm="${id}"${disabled}>${esc(t("agConfirm"))}</button>
+      </div>` : `<button class="pill" type="button" data-ag-remove="${id}"${disabled}
+        aria-label="${esc(label)} · ${esc(t("agRemove"))}">${esc(t(store.agPending === id ? "agRemoving" : "agRemove"))}</button>`}
+    </div>`;
+  }).join("");
   const error = document.getElementById("ag-error");
   error.hidden = !accountError;
   if (accountError) {
     const { id, code } = accountError;
     const messages = t("agErrors");
     const message = Object.hasOwn(messages, code) ? messages[code] : messages.unavailable;
-    error.textContent = id ? LABEL[id] + " · " + message : message;
+    error.textContent = id ? serviceLabel(id) + " · " + message : message;
   }
   syncSettingsScroll();
 }
 
-// The native app owns these independent logins. Only slot ids cross the
-// bridge. Never render an unexpected CLI error or include it in a log.
-async function updateAntigravityAccounts(id, onChange) {
+// Native code assigns ids. Neither email addresses nor credentials are
+// arguments to an account command. Errors crossing the bridge are untrusted.
+async function updateAntigravityAccounts(action, onChange) {
   if (PREVIEW || store.agPending || store.servicePending) return;
-  if (id && !store.agAccounts.includes(id) && !serviceEnabled(id)) return;
-  store.agPending = id || "list";
+  const id = isAgProfile(action) ? action : null;
+  if (id && (!store.agAccounts?.includes(id) || removeTarget !== id)) return;
+  removeTarget = null;
+  store.agPending = action;
   accountError = null;
   renderAccounts();
   try {
-    const ids = id
-      ? await invoke(store.agAccounts.includes(id) ? "antigravity_disconnect" : "antigravity_login", { id })
-      : await invoke("antigravity_accounts");
+    const ids = id ? await invoke("antigravity_disconnect", { id })
+      : await invoke(action === "add" ? "antigravity_add" : "antigravity_accounts");
     if (!Array.isArray(ids)) throw new Error();
-    store.agAccounts = AG_SLOTS.filter(slot => ids.includes(slot));
-    if (id) {
-      // Forgetting a profile also removes its disabled flag in the native app.
-      if (!store.agAccounts.includes(id) && store.disabledServices) {
-        store.disabledServices = store.disabledServices.filter(slot => slot !== id);
-      }
-      try {
-        clearSlotHistory(id);
-        clearSlotDaily(id);
-      } catch (_) {
-        accountError = { id, code: "storage" };
+    const previous = store.agAccounts || [];
+    store.agAccounts = [...new Set(ids.filter(isAgProfile))];
+    if (action !== "list") {
+      // Keep existing accounts and their history even when numbering is sparse.
+      const changed = id ? [id] : store.agAccounts.filter(slot => !previous.includes(slot));
+      for (const slot of changed) {
+        if (store.disabledServices)
+          store.disabledServices = store.disabledServices.filter(item => item !== slot);
+        try {
+          clearSlotHistory(slot);
+          clearSlotDaily(slot);
+          resetColor(slot);
+        } catch (_) {
+          accountError = { id: slot, code: "storage" };
+        }
       }
     }
     renderColorRows();
+    applyColors();
   } catch (code) {
-    if (!id && code === "unsupported_platform") {
+    if (action === "list" && code === "unsupported_platform") {
       document.getElementById("ag-accounts").hidden = true;
       store.agAccounts = [];
     } else {
       accountError = { id, code: typeof code === "string" ? code : "unavailable" };
     }
   } finally {
+    if (store.agAccounts) {
+      for (const key of store.agIdentities.keys()) {
+        if (isAgProfile(key) && !store.agAccounts.includes(key)) store.agIdentities.delete(key);
+      }
+    }
     store.agPending = null;
     renderAccounts();
     onChange();
@@ -384,11 +401,23 @@ function bindColorRows() {
 }
 
 function bindAccounts(onChange) {
-  document.getElementById("ag-slots").addEventListener("click", (event) => {
-    const button = event.target.closest("[data-ag-slot]");
-    if (button) updateAntigravityAccounts(store.agAccounts ? button.dataset.agSlot : null, onChange);
+  document.getElementById("ag-add").addEventListener("click", () => {
+    updateAntigravityAccounts(store.agAccounts ? "add" : "list", onChange);
   });
-  updateAntigravityAccounts(null, onChange);
+  document.getElementById("ag-slots").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    if (button.dataset.agConfirm) {
+      updateAntigravityAccounts(button.dataset.agConfirm, onChange);
+      return;
+    }
+    const previous = removeTarget;
+    removeTarget = button.dataset.agRemove || null;
+    renderAntigravityAccounts();
+    const selector = removeTarget ? "[data-ag-cancel]" : `[data-ag-remove="${previous}"]`;
+    document.querySelector(selector)?.focus();
+  });
+  updateAntigravityAccounts("list", onChange);
   document.querySelectorAll("[data-acct]").forEach((b) =>
     b.addEventListener("click", () => {
       const id = b.dataset.acct;

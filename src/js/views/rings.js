@@ -2,7 +2,7 @@
 // beside it, and the per-service rows with their windows and countdowns.
 
 import {
-  store, settings, enabledIds, AG_SLOTS, brand, WEB_IDS, accent, tileGlyph, hasNumbers, peakUsed,
+  store, settings, enabledIds, isAgProfile, identityHtml, serviceLabel, brand, WEB_IDS, accent, tileGlyph, hasNumbers, peakUsed,
   tightest, shown, headline, fmtAbs, fmtReset, fmtDur, fmtAgo, esc, withCode,
   sparkline, etaSeconds, etaText, windowTag,
 } from "../state.js";
@@ -192,7 +192,7 @@ function serviceRow(s) {
   const used = live ? peakUsed(s) : null;
   const left = used == null ? null : 100 - used;
   const cls = ["svc", s.id];
-  const extra = AG_SLOTS.includes(s.id);
+  const extra = isAgProfile(s.id);
   if (extra) cls.push("ag-account");
   if (!live) cls.push("muted");
   if (left != null && left <= Number(settings.warning)) cls.push("low");
@@ -250,8 +250,8 @@ function serviceRow(s) {
   return `<li class="${cls.join(" ")}" style="--accent: ${accent(s.id)}">
     <div class="svc-head">
       <span class="tile ${brand(s.id)}">${tileGlyph(s.id)}</span>
-      <span class="svc-name"${s.id === "codex" ? ` title="${esc(t("codexShared"))}"` : ""}>${esc(s.label)}</span>${plan}${trend}${tag}${value}
-    </div>${body}</li>`;
+      <span class="svc-name"${s.id === "codex" ? ` title="${esc(t("codexShared"))}"` : ""}>${esc(extra ? serviceLabel(s.id) : s.label)}</span>${plan}${trend}${tag}${value}
+    </div>${identityHtml(s.id)}${body}</li>`;
 }
 
 function visibleRows() {

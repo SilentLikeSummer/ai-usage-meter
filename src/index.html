@@ -102,7 +102,10 @@
             <button class="pill" type="button" id="service-retry" data-i18n="agRetry" hidden></button>
           </section>
           <section class="group" id="ag-accounts" aria-labelledby="ag-heading">
-            <h2 class="group-head" id="ag-heading" data-i18n="agAccounts"></h2>
+            <div class="group-head">
+              <h2 id="ag-heading" data-i18n="agAccounts"></h2>
+              <button type="button" id="ag-add" class="pill" aria-describedby="ag-hint" disabled></button>
+            </div>
             <p id="ag-hint" data-i18n="agHint"></p>
             <div id="ag-slots"></div>
             <p role="alert" id="ag-error" hidden></p>
@@ -119,6 +122,7 @@
             <div id="weekly-history" hidden>
               <label for="history-window" hidden data-i18n="historyWindow">Quota window</label>
               <select id="history-window"></select>
+              <bdi class="ag-email" id="history-identity" dir="ltr"></bdi>
               <div id="history-bars"></div>
             </div>
           </details>
