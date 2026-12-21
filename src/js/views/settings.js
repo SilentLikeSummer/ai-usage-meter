@@ -3,7 +3,7 @@
 
 import {
   store, settings, serviceIds, serviceEnabled, enabledIds, isAgProfile, brand, clearSlotHistory,
-  serviceLabel, identityHtml, PRESETS, serviceColors, effectiveColor, applyColors,
+  serviceLabel, accountLabel, identityHtml, PRESETS, serviceColors, effectiveColor, applyColors,
   setColor, resetColor, resetAllColors, tileGlyph, esc, invoke, PREVIEW, applyTheme,
   normalizeOpacity, applyOpacity,
 } from "../state.js";
@@ -96,11 +96,12 @@ async function loadServiceSettings() {
 function renderServiceSettings() {
   const list = document.getElementById("service-list");
   const ids = serviceIds();
-  if (list.dataset.ids !== ids.join()) {
-    list.dataset.ids = ids.join();
+  const key = [document.documentElement.lang, ...ids].join();
+  if (list.dataset.ids !== key) {
+    list.dataset.ids = key;
     list.innerHTML = ids.map(id => `<label>
       <input type="checkbox" data-service="${id}" aria-describedby="service-hint">
-      <span>${esc(serviceLabel(id))}<bdi class="ag-email" dir="ltr"></bdi></span></label>`).join("");
+      <span>${esc(id === "antigravity" ? t("agFollowLocal") : serviceLabel(id))}<bdi class="ag-email" dir="ltr"></bdi></span></label>`).join("");
   }
   for (const input of list.querySelectorAll("input")) {
     const id = input.dataset.service;
@@ -161,6 +162,8 @@ let accountError = null;
 let removeTarget = null;
 
 function renderAntigravityAccounts() {
+  // A confirmation belongs to the identity the user saw when clicking Remove.
+  if (removeTarget && removeTarget.email !== store.agIdentities.get(removeTarget.id)) removeTarget = null;
   const box = document.getElementById("ag-slots");
   const add = document.getElementById("ag-add");
   const busy = PREVIEW || !!store.agPending || !!store.servicePending;
@@ -170,7 +173,7 @@ function renderAntigravityAccounts() {
   const disabled = busy ? " disabled" : "";
   box.innerHTML = (store.agAccounts || []).map(id => {
     const label = serviceLabel(id);
-    const confirm = removeTarget === id;
+    const confirm = removeTarget?.id === id;
     return `<div class="setting acct">
       <span class="acct-name"><span class="tile antigravity">${tileGlyph(id)}</span>
         <span><b>${esc(label)}</b>${identityHtml(id)}</span></span>
@@ -188,7 +191,7 @@ function renderAntigravityAccounts() {
     const { id, code } = accountError;
     const messages = t("agErrors");
     const message = Object.hasOwn(messages, code) ? messages[code] : messages.unavailable;
-    error.textContent = id ? serviceLabel(id) + " · " + message : message;
+    error.textContent = id ? accountLabel(id) + " · " + message : message;
   }
   syncSettingsScroll();
 }
@@ -198,7 +201,8 @@ function renderAntigravityAccounts() {
 async function updateAntigravityAccounts(action, onChange) {
   if (PREVIEW || store.agPending || store.servicePending) return;
   const id = isAgProfile(action) ? action : null;
-  if (id && (!store.agAccounts?.includes(id) || removeTarget !== id)) return;
+  if (id && (!store.agAccounts?.includes(id) || removeTarget?.id !== id ||
+      removeTarget.email !== store.agIdentities.get(id))) return;
   removeTarget = null;
   store.agPending = action;
   accountError = null;
@@ -411,8 +415,9 @@ function bindAccounts(onChange) {
       updateAntigravityAccounts(button.dataset.agConfirm, onChange);
       return;
     }
-    const previous = removeTarget;
-    removeTarget = button.dataset.agRemove || null;
+    const previous = removeTarget?.id;
+    const id = button.dataset.agRemove;
+    removeTarget = id ? { id, email: store.agIdentities.get(id) } : null;
     renderAntigravityAccounts();
     const selector = removeTarget ? "[data-ag-cancel]" : `[data-ag-remove="${previous}"]`;
     document.querySelector(selector)?.focus();

@@ -79,7 +79,10 @@ const CLI = {
 };
 
 const LABEL = { claude: "Claude", codex: "ChatGPT", grok: "Grok", antigravity: "Antigravity", copilot: "Copilot" };
-const serviceLabel = id => isAgProfile(id) ? "Antigravity " + id.slice(2) : LABEL[id];
+// The slot number is a local key only. Show the verified address where
+// a compact label needs to distinguish accounts of the same brand.
+const serviceLabel = id => LABEL[brand(id)];
+const accountLabel = id => store.agIdentities.get(id) || serviceLabel(id);
 
 // Settings → Antigravity data: Auto (Antigravity, else Gemini CLI), or one of them.
 const AG_SOURCES = ["auto", "antigravity", "gemini_cli"];
@@ -658,7 +661,7 @@ function syncTrayColors() {
 
 export {
   REPO, ORDER, isAgProfile, brand, clearSlotHistory, ACCENT_VAR, ACCENT_FALLBACK, accent, TILE_IMG, tileGlyph, TILE_BG,
-  serviceLabel, setAgIdentities, identityHtml,
+  serviceLabel, accountLabel, setAgIdentities, identityHtml,
   serviceIds, serviceEnabled, enabledIds,
   PRESETS, HEX, CLI, LABEL, WEB_IDS, TAURI, PREVIEW, params, store, settings,
   THEMES, effectiveTheme, applyTheme, normalizeOpacity, applyOpacity,

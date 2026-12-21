@@ -342,6 +342,8 @@ html[data-theme="light"] .panel[data-view="dock"]:not(.settings-open) {
   letter-spacing: 0.01em; white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
+.view-dock .logins, .view-dock .chip { max-width: 100%; min-width: 0; }
+.view-dock .chip bdi { overflow: hidden; text-overflow: ellipsis; }
 .view-dock .chip:hover { background: var(--dock-raise-hover); color: var(--dock-ink-2); }
 .view-dock .chip .dot {
   width: 6px; height: 6px; border-radius: 50%;

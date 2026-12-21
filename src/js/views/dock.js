@@ -3,7 +3,7 @@
 // quiet controls. The window is exactly as wide as its tiles.
 
 import {
-  store, settings, enabledIds, identityHtml, serviceLabel, brand, WEB_IDS, TILE_BG, tileGlyph, inkFor, serviceColors, hasNumbers,
+  store, settings, enabledIds, identityHtml, serviceLabel, accountLabel, brand, WEB_IDS, TILE_BG, tileGlyph, inkFor, serviceColors, hasNumbers,
   peakUsed, tightest, fmtAgo, shown, headline, esc, sparkline, etaSeconds, fitWindow, invoke,
   PREVIEW, setColor, resetColor, resetAllColors, windowTag, cycleWindow,
 } from "../state.js";
@@ -181,7 +181,7 @@ function renderDockChips() {
         : t("notConnectedShort");
       return `<button class="chip${st === "connected" || st === "signed-in" ? " on" : ""}" type="button" data-login="${s.id}" title="${esc(
         serviceLabel(s.id)
-      )}"><span class="dot"></span>${esc(serviceLabel(s.id))} · ${esc(state)}</button>`;
+      )}"><span class="dot"></span><bdi>${esc(accountLabel(s.id))}</bdi> · ${esc(state)}</button>`;
     })
     .join("");
 }

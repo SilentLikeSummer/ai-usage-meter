@@ -540,6 +540,55 @@ test.describe("independent Antigravity accounts", () => {
       [...el.attributes].some(a => a.value.includes("@"))))).toBe(false);
   });
 
+  test("independent logins work with local account following turned off", async ({ page }) => {
+    await page.addInitScript(() => { window.__DISABLED__ = ["antigravity"]; });
+    await open(page, ["ag1", "ag2", "ag3"]);
+    await expect(page.locator(row("antigravity"))).toHaveCount(0);
+    await expect(page.locator("#services .ag-account")).toHaveCount(3);
+    await page.click("#settings-btn");
+    const local = page.locator('[data-service="antigravity"]');
+    await expect(local).not.toBeChecked();
+    await expect(local.locator("..")).toContainText("跟随本机 Antigravity");
+    await expect(page.locator("#ag-add")).toBeEnabled();
+    await expect(page.locator("#ag-slots [data-ag-remove]")).toHaveCount(3);
+    await local.check();
+    await emit(page, "usage", originals.concat(extra));
+    await expect(page.locator(row("antigravity"))).toHaveCount(1);
+    await local.uncheck();
+    await emit(page, "usage", originals.concat(extra));
+    await expect(page.locator(row("antigravity"))).toHaveCount(0);
+    await expect(page.locator("#services .ag-account")).toHaveCount(3);
+    expect(await page.evaluate(() => window.__CALLS__.filter(call =>
+      call.cmd === "set_service_enabled").map(call => call.args))).toEqual([
+        { id: "antigravity", enabled: true }, { id: "antigravity", enabled: false },
+      ]);
+  });
+
+  test("profiles use email instead of numbered suffixes without changing the service keys", async ({ page }) => {
+    const email = ["north", "example.invalid"].join("@");
+    const other = ["south", "example.invalid"].join("@");
+    await open(page, ["ag1", "ag3"]);
+    await emit(page, "antigravity-identities", { ag1: other, ag3: email });
+    await expect(page.locator(row("ag3") + " .svc-name")).toHaveText("Antigravity");
+    await expect(page.locator(row("ag1") + " .ag-email")).toHaveText(other);
+    await expect(page.locator("#hero-copy")).toContainText(email);
+    await page.click("#settings-btn");
+    await expect(page.locator("#ag-slots")).not.toContainText(/Antigravity\s+\d/);
+    await expect(page.locator("#service-list")).not.toContainText(/Antigravity\s+\d/);
+    await page.click("#insights summary");
+    await page.locator("#save-daily").check();
+    await expect(page.locator('#history-window option[value="ag3/ag_gemini_5h"]')).toContainText(email);
+    await page.click(button("ag3"));
+    await expect(page.locator('[data-ag-confirm="ag3"]')).toBeVisible();
+    await emit(page, "antigravity-identities", { ag1: other });
+    await expect(page.locator('[data-ag-confirm="ag3"]')).toHaveCount(0);
+    await page.click("#back");
+    await page.click('.bottom [data-view="dock"]');
+    await expect(page.locator("#dock-names")).not.toContainText(/Antigravity\s+\d/);
+    await expect(page.locator('#dock-logins [data-login="ag1"]')).toContainText(other);
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(other);
+  });
+
   test("independent quotas, resets, picks and history survive confirmed removal", async ({ page }) => {
     await open(page, ["ag1", "ag2", "ag3"]);
     await expect(page.locator("#services .svc")).toHaveCount(8);
@@ -547,7 +596,8 @@ test.describe("independent Antigravity accounts", () => {
     await expect(page.locator(row("ag1") + " .svc-value")).toContainText("74%");
     await expect(page.locator(row("ag2") + " .win-reset").first()).toContainText("2 小时");
     await expect(page.locator(row("ag3") + " .win-reset").first()).toContainText("3 小时");
-    await expect(page.locator("#hero-copy")).toContainText("Antigravity 3");
+    await expect(page.locator("#hero-copy")).toContainText("Antigravity");
+    await expect(page.locator("#hero-copy")).not.toContainText(/Antigravity\s+\d/);
     for (const id of ["ag1", "ag2"]) await page.click(row(id) + " .win-tag");
     await page.click('.bottom [data-view="dock"]');
     await expect(page.locator("#dock .cell")).toHaveCount(8);

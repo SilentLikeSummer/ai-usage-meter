@@ -160,7 +160,7 @@ function renderHero() {
   el.innerHTML = `<div class="eyebrow">${esc(eyebrow)}</div>
     <div class="hero-num">${value.toFixed(0)}<small>%</small></div>
     <div class="hero-line"><b>${esc(top.label)}</b> · ${esc(t("win")[w.kind] || "")} ·
-      <span data-reset="${w.resetsAt ?? ""}" data-reset-fmt="sentence">${esc(resetSentence(w.resetsAt))}</span></div>`;
+      <span data-reset="${w.resetsAt ?? ""}" data-reset-fmt="sentence">${esc(resetSentence(w.resetsAt))}</span></div>${identityHtml(top.id)}`;
 }
 
 function resetSentence(resetsAt) {

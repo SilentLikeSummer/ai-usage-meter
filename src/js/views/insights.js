@@ -1,6 +1,6 @@
 // This optional history is independent from the short-lived ETA samples.
 // Each local calendar day retains a single minimum per service and window.
-import { store, settings, accent, esc, fmtAgo, hasNumbers, headline, enabledIds, serviceLabel, identityHtml } from "../state.js";
+import { store, settings, accent, esc, fmtAgo, hasNumbers, headline, enabledIds, accountLabel, identityHtml } from "../state.js";
 import { t } from "../i18n.js";
 
 const KEY = "quotaDailyMinima";
@@ -123,7 +123,7 @@ export function renderInsights() {
   const current = select.value;
   const options = [...keys].map(key => {
     const [id, kind] = key.split("/");
-    return `<option value="${esc(key)}">${esc(serviceLabel(id))} · ${esc(t("win")[kind] || kind)}</option>`;
+    return `<option value="${esc(key)}">${esc(accountLabel(id))} · ${esc(t("win")[kind] || kind)}</option>`;
   }).join("");
   if (select.innerHTML !== options) {
     select.innerHTML = options;
