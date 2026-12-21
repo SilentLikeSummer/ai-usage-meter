@@ -55,7 +55,8 @@ function ringIds() {
   // shape while it loads.
   if (!store.status.length) return RING_FALLBACK.slice(0, RING_RADII.length);
   const left = (s) => s.stale ? 101 : 100 - tightest(s).usedPercent;
-  const live = store.status
+  const rows = visibleRows();
+  const live = rows
     .filter(hasNumbers)
     .slice()
     .sort((a, b) => left(a) - left(b))
@@ -64,7 +65,7 @@ function ringIds() {
   const ids = live.slice();
   for (const id of RING_FALLBACK) {
     if (ids.length >= RING_RADII.length) break;
-    if (!ids.includes(id) && store.status.some((s) => s.id === id)) ids.push(id);
+    if (!ids.includes(id) && rows.some((s) => s.id === id)) ids.push(id);
   }
   return ids;
 }
@@ -121,14 +122,15 @@ function renderRings() {
 function renderHero() {
   const el = document.getElementById("hero-copy");
   const hero = document.getElementById("hero");
-  const live = store.status.filter(s => hasNumbers(s) && !s.stale);
+  const rows = visibleRows();
+  const live = rows.filter(s => hasNumbers(s) && !s.stale);
   hero.classList.toggle("hero-empty", !live.length);
 
   if (!store.status.length) {
     el.innerHTML = `<div class="eyebrow">&nbsp;</div><div class="shimmer" style="width:120px;height:30px;margin:8px 0"></div><div class="hero-line">${esc(t("loading"))}</div>`;
     return;
   }
-  if (!live.length && store.status.some(hasNumbers)) {
+  if (!live.length && rows.some(hasNumbers)) {
     el.innerHTML = `<div class="eyebrow stale-tag">${esc(t("stale"))}</div>
       <div class="hero-num">—</div><div class="hero-line">${esc(t("waiting"))}</div>`;
     return;
@@ -146,7 +148,7 @@ function renderHero() {
   const w = tightest(top);
   const used = w.usedPercent;
   const value = shown(used);
-  const partial = store.status.some(s => s.stale || ["expired", "unavailable", "changed"].includes(s.state));
+  const partial = rows.some(s => s.stale || ["expired", "unavailable", "changed"].includes(s.state));
   const eyebrow = top.limitReached ? t("limitReached") : !partial && used < 50 && settings.mode === "left" ? t("allClear") : settings.mode === "used" ? t("busiest") : t("tightest");
   el.innerHTML = `<div class="eyebrow">${esc(eyebrow)}</div>
     <div class="hero-num">${value.toFixed(0)}<small>%</small></div>
@@ -248,10 +250,9 @@ function serviceRow(s) {
 function visibleRows() {
   const rows = ALL_IDS.map((id) => store.status.find((s) => s.id === id)).filter(Boolean);
   if (!settings.hideDisconnected) return rows;
-  // Only hide the quiet ones while something else is actually reporting: with
-  // nothing connected, every row is the instructions for connecting.
-  const live = rows.some((s) => s.state === "connected" || s.state === "mock");
-  return live ? rows.filter((s) => s.state !== "not_connected") : rows;
+  // Keep temporary failures visible. The settings view retains every
+  // provider so hidden accounts can still be reconnected.
+  return rows.filter(s => s.state !== "not_connected" && s.state !== "expired");
 }
 
 function renderServices() {

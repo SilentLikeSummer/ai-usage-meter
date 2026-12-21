@@ -851,3 +851,56 @@ test.describe("quota reliability", () => {
     expect(await stored()).toBeNull();
   });
 });
+
+test.describe("hide disconnected and expired accounts", () => {
+  const quiet = (id, state) => ({ id, label: id, state, windows: [] });
+  const active = {
+    id: "antigravity", label: "Antigravity", state: "connected", fetchedAt: NOW / 1000,
+    windows: ["ag_gemini_5h", "ag_gemini_weekly", "ag_3p_5h", "ag_3p_weekly"].map(kind =>
+      ({ kind, usedPercent: 12, resetsAt: NOW / 1000 + 3600 })),
+  };
+
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(TAURI_STUB);
+    await page.goto(url("/?hide=1&lang=zh"));
+    await page.waitForFunction(() => window.__TAURI_EVENTS__?.usage?.length);
+  });
+
+  test("both views retain model pools and errors, and restore hidden logins when disabled", async ({ page }) => {
+    const rows = [quiet("claude", "expired"), quiet("copilot", "expired"),
+      quiet("grok", "not_connected"), quiet("codex", "unavailable"), active];
+    expect(await emit(page, "usage", rows)).toBeNull();
+    await expect(page.locator("#services .svc")).toHaveCount(2);
+    await expect(page.locator("#services .svc.codex")).toBeVisible();
+    await expect(page.locator("#services .svc.antigravity .win")).toHaveCount(4);
+    await expect(page.locator("#services .svc.antigravity")).toContainText("Claude/GPT");
+    await expect(page.locator('#rings [data-ring="claude"]')).toHaveCount(0);
+    await page.click('.bottom [data-view="dock"]');
+    await expect(page.locator("#dock .cell")).toHaveCount(2);
+    await expect(page.locator("#dock-logins [data-login]")).toHaveCount(2);
+    await page.click('#dock-logins [data-login="antigravity"]');
+    await page.locator("#hide-disconnected").uncheck();
+    await expect(page.locator("#services .svc")).toHaveCount(5);
+    await expect(page.locator("#dock .cell")).toHaveCount(5);
+    await expect(page.locator("#services .svc.claude")).toContainText("登录已过期");
+    await expect(page.locator("#services .svc.copilot")).toContainText("登录已过期");
+    await page.locator("#hide-disconnected").check();
+    expect(await page.evaluate(() => localStorage.getItem("hide-disconnected"))).toBe("1");
+    expect(await emit(page, "usage", rows.map(s => s.id === "claude" ? { ...active, id: "claude" } : s))).toBeNull();
+    await expect(page.locator("#dock .cell")).toHaveCount(3);
+    await expect(page.locator("#services .svc.claude")).toHaveCount(1);
+  });
+
+  test("all-expired rows stay hidden and settings remain reachable", async ({ page }) => {
+    const rows = [quiet("claude", "expired"), quiet("copilot", "expired"), quiet("grok", "not_connected")];
+    expect(await emit(page, "usage", rows)).toBeNull();
+    await expect(page.locator("#services .svc")).toHaveCount(0);
+    await expect(page.locator("#hero-copy")).toContainText("尚未连接");
+    await page.click('.bottom [data-view="dock"]');
+    await expect(page.locator("#dock .cell")).toHaveCount(0);
+    await page.click('#view-dock [data-view="concentric"]');
+    await page.click("#settings-btn");
+    await page.locator("#hide-disconnected").uncheck();
+    await expect(page.locator("#services .svc")).toHaveCount(3);
+  });
+});
