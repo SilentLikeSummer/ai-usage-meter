@@ -57,8 +57,10 @@
             <button type="button" data-view="dock" data-i18n="viewDock">Dock</button>
           </div>
         </div>
-        <div class="dock" id="dock" data-tauri-drag-region></div>
-        <div class="names" id="dock-names" data-tauri-drag-region></div>
+        <div class="dock-strip">
+          <div class="dock" id="dock" data-tauri-drag-region></div>
+          <div class="names" id="dock-names" data-tauri-drag-region></div>
+        </div>
         <footer class="dock-foot">
           <div class="logins" id="dock-logins"></div>
           <button class="update-pill" id="dock-update" type="button" hidden data-i18n-title="checkUpdate"></button>
@@ -202,6 +204,12 @@
               <input type="checkbox" class="switch" id="edge-hide" />
             </label>
           </div>
+          <section class="group" id="ag-accounts" aria-labelledby="ag-heading">
+            <h2 class="group-head" id="ag-heading" data-i18n="agAccounts"></h2>
+            <p id="ag-hint" data-i18n="agHint"></p>
+            <div id="ag-slots"></div>
+            <p role="alert" id="ag-error" hidden></p>
+          </section>
           <div class="group" id="colors">
             <div class="group-head">
               <span data-i18n="colors">Colors</span>

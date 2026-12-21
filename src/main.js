@@ -3,7 +3,7 @@
 // update that comes back. Plain ESM, no bundler.
 
 import {
-  REPO, store, settings, TAURI, PREVIEW, params, invoke, demoStatus,
+  REPO, store, settings, AG_SLOTS, TAURI, PREVIEW, params, invoke, demoStatus,
   recordHistory, seedDemoHistory, applyColors, applyTheme, THEMES, fmtReset, fmtDur, fmtAgo,
   normalizeOpacity, applyOpacity, fitWindow, cycleWindow, syncWindowPicks,
 } from "./js/state.js";
@@ -38,8 +38,15 @@ let refreshing = false;
 
 // --------------------------------------------------------------- actions
 
+// A usage event can land before the native sign-in command resolves. Hold
+// its reading until the corresponding account is confirmed. Drop removed
+// slots even if a refresh started before sign-out completes.
+let latestReport = [];
 function setStatus(next) {
   if (!Array.isArray(next) || !next.length) return;
+  latestReport = next.filter(s => !AG_SLOTS.includes(s.id) || !store.agAccounts ||
+    store.agAccounts.includes(s.id) || store.agPending === s.id);
+  next = latestReport.filter(s => !AG_SLOTS.includes(s.id) || store.agAccounts?.includes(s.id));
   store.status = next;
   store.lastUpdate = Math.max(0, ...next.filter(s => !s.stale && s.windows?.length)
     .map(s => Number(s.fetchedAt) * 1000 || 0));
@@ -238,7 +245,7 @@ async function boot() {
   bindInsights();
   bindDock();
   bindColorRows();
-  bindAccounts();
+  bindAccounts(() => setStatus(latestReport));
 
   // Size the native window to the panel, whatever its content.
   new ResizeObserver(fitWindow).observe(document.getElementById("panel"));

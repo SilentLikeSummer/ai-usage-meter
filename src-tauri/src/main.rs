@@ -14,6 +14,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
 mod commands;
 mod lock;
 mod poller;
@@ -49,6 +50,8 @@ const TICK: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct AppState {
+    /// Independent AGY logins are managed separately from all host providers.
+    pub(crate) profiles: accounts::Profiles,
     /// What the popover shows: the CLI result merged with the web result.
     pub(crate) cache: Mutex<Vec<ServiceStatus>>,
     /// Latest result per service from the CLI logins.
@@ -158,6 +161,14 @@ fn main() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            if let Ok(local) = app.path().app_local_data_dir() {
+                let _ = app
+                    .state::<AppState>()
+                    .profiles
+                    .root
+                    .set(local.join("agy-accounts"));
+            }
 
             let show = MenuItemBuilder::with_id("show", "Open AI Usage Meter").build(app)?;
             let refresh = MenuItemBuilder::with_id("refresh", "Refresh now").build(app)?;
@@ -371,6 +382,9 @@ fn main() {
             set_global_shortcut,
             set_custom_colors,
             set_window_picks,
+            accounts::antigravity_accounts,
+            accounts::antigravity_login,
+            accounts::antigravity_disconnect,
             set_antigravity_source,
             set_gemini_renewal,
             set_codex_renewal,

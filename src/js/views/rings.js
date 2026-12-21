@@ -2,7 +2,7 @@
 // beside it, and the per-service rows with their windows and countdowns.
 
 import {
-  store, settings, ORDER, WEB_IDS, accent, tileGlyph, hasNumbers, peakUsed,
+  store, settings, ORDER, AG_SLOTS, ALL_IDS, brand, WEB_IDS, accent, tileGlyph, hasNumbers, peakUsed,
   tightest, shown, headline, fmtAbs, fmtReset, fmtDur, fmtAgo, esc, withCode,
   sparkline, etaSeconds, etaText, windowTag,
 } from "../state.js";
@@ -49,7 +49,7 @@ function trendHtml(s) {
 // Which services the hero rings show: every service with numbers, closest to
 // running out first, so the outermost ring is the number beside it. Three or
 // fewer keep the three-slot shape (padded with Claude / Codex / Grok, exactly
-// like the tray icon does in Rust), four and five show all of them.
+// like the tray icon does in Rust), larger sets show all of them.
 function ringIds() {
   // Before the first reading, keep the usual three slots so the hero has its
   // shape while it loads.
@@ -60,7 +60,7 @@ function ringIds() {
     .slice()
     .sort((a, b) => left(a) - left(b))
     .map((s) => s.id);
-  if (live.length > RING_RADII.length) return live.slice(0, 5);
+  if (live.length > RING_RADII.length) return live;
   const ids = live.slice();
   for (const id of RING_FALLBACK) {
     if (ids.length >= RING_RADII.length) break;
@@ -71,6 +71,10 @@ function ringIds() {
 
 /** Stroke width and radii for a given number of rings. */
 function ringGeometry(n) {
+  if (n > 5) {
+    const gap = 45 / (n - 1);
+    return { width: gap * 0.7, radii: Array.from({ length: n }, (_, i) => 55 - i * gap) };
+  }
   return RING_SETS[n] || { width: RING_W, radii: RING_RADII };
 }
 
@@ -179,6 +183,8 @@ function serviceRow(s) {
   const used = live ? peakUsed(s) : null;
   const left = used == null ? null : 100 - used;
   const cls = ["svc", s.id];
+  const extra = AG_SLOTS.includes(s.id);
+  if (extra) cls.push("ag-account");
   if (!live) cls.push("muted");
   if (left != null && left <= Number(settings.warning)) cls.push("low");
   if ((left != null && left <= 2) || (live && s.limitReached)) cls.push("out");
@@ -201,6 +207,7 @@ function serviceRow(s) {
         return `<div class="win${cur}" title="${esc(fmtAbs(w.resetsAt))}">
           <span class="win-label">${esc(t("win")[w.kind] || w.kind)}</span>
           <span class="bar"><i style="transform:scaleX(0)" data-frac="${frac}"></i></span>
+          ${extra ? `<span class="win-percent">${Math.round(shown(w.usedPercent))}%</span>` : ""}
           <span class="win-reset" data-reset="${w.resetsAt ?? ""}">${esc(fmtReset(w.resetsAt))}</span>
         </div>`;
       })
@@ -214,7 +221,8 @@ function serviceRow(s) {
       body += `<div class="svc-msg"><span class="dot"></span><span>${esc(t("fromGeminiCli"))}</span></div>`;
   } else {
     const msg =
-      s.state === "expired" && s.source === "web" ? t("webExpired")
+      extra && ["expired", "not_connected"].includes(s.state) ? t("agReconnect")
+      : s.state === "expired" && s.source === "web" ? t("webExpired")
       : s.state === "expired" ? t("expired")(s.id, s.source)
       : s.state === "changed" ? t("apiChanged")(s.label)
       : s.state === "unavailable" ? unavailableMsg(s)
@@ -232,13 +240,13 @@ function serviceRow(s) {
 
   return `<li class="${cls.join(" ")}" style="--accent: ${accent(s.id)}">
     <div class="svc-head">
-      <span class="tile ${s.id}">${tileGlyph(s.id)}</span>
+      <span class="tile ${brand(s.id)}">${tileGlyph(s.id)}</span>
       <span class="svc-name"${s.id === "codex" ? ` title="${esc(t("codexShared"))}"` : ""}>${esc(s.label)}</span>${plan}${trend}${tag}${value}
     </div>${body}</li>`;
 }
 
 function visibleRows() {
-  const rows = ORDER.map((id) => store.status.find((s) => s.id === id)).filter(Boolean);
+  const rows = ALL_IDS.map((id) => store.status.find((s) => s.id === id)).filter(Boolean);
   if (!settings.hideDisconnected) return rows;
   // Only hide the quiet ones while something else is actually reporting: with
   // nothing connected, every row is the instructions for connecting.

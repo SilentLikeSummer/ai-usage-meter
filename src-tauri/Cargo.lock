@@ -34,10 +34,13 @@ dependencies = [
 name = "ai-usage-core"
 version = "0.10.1"
 dependencies = [
+ "libc",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

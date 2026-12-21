@@ -16,6 +16,11 @@ const REPO = "https://github.com/TTNAN/ai-usage-meter";
 
 // The rows, in the order they are shown. A new provider joins this list.
 const ORDER = ["claude", "codex", "grok", "antigravity", "copilot"];
+// Keep the default rows (including their loading skeletons) independent of
+// optional sign-ins. Each slot has its own key for readings and preferences.
+const AG_SLOTS = ["ag1", "ag2", "ag3"];
+const ALL_IDS = [...ORDER, ...AG_SLOTS];
+const brand = id => AG_SLOTS.includes(id) ? "antigravity" : id;
 
 // v0.9 renamed the Gemini row to Antigravity (Gemini CLI is now its fallback
 // source). Whatever was saved under the old id — a picked colour, the trend
@@ -37,6 +42,7 @@ const ACCENT_VAR = {
   codex: "--c-codex",
   grok: "--c-grok",
   antigravity: "--c-antigravity",
+  ...Object.fromEntries(AG_SLOTS.map(id => [id, "--c-" + id])),
   copilot: "--c-copilot",
 };
 const ACCENT_FALLBACK = "--c-neutral";
@@ -45,7 +51,7 @@ const accent = (id) => `var(${ACCENT_VAR[id] || ACCENT_FALLBACK})`;
 // Brand marks that carry their own colours (Antigravity's full-colour arch)
 // are drawn as images; every other mark is a white glyph cut out with a mask.
 const TILE_IMG = { antigravity: "icons/antigravity.svg" };
-const tileGlyph = (id) => (TILE_IMG[id] ? `<img src="${TILE_IMG[id]}" alt="">` : "<i></i>");
+const tileGlyph = (id) => (TILE_IMG[brand(id)] ? `<img src="${TILE_IMG[brand(id)]}" alt="">` : "<i></i>");
 
 // The flat surface each service's squircle is painted in the Dock view — the
 // brand's own colour, so a tile reads as the app it measures. The two light
@@ -72,6 +78,7 @@ const CLI = {
 };
 
 const LABEL = { claude: "Claude", codex: "ChatGPT", grok: "Grok", antigravity: "Antigravity", copilot: "Copilot" };
+AG_SLOTS.forEach((id, i) => { LABEL[id] = "Antigravity " + (i + 1); });
 
 // Settings → Antigravity data: Auto (Antigravity, else Gemini CLI), or one of them.
 const AG_SOURCES = ["auto", "antigravity", "gemini_cli"];
@@ -108,6 +115,8 @@ const store = {
   status: [],        // what the views render, updated by `setStatus`
   lastUpdate: null,  // when the latest reading landed (ms)
   webLogins: [],     // services signed in through this app
+  agAccounts: null,  // null until the app confirms which slots are connected
+  agPending: null,
   wayland: false,    // Linux on Wayland: no global shortcut, no window moving
 };
 
@@ -231,6 +240,16 @@ function saveHistory() {
   try {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
   } catch (_) {}
+}
+
+function clearSlotHistory(id) {
+  for (const key of Object.keys(history)) {
+    if (key.startsWith(id + "/")) delete history[key];
+  }
+  saveHistory();
+  delete settings.windowPick[id];
+  syncWindowPicks();
+  localStorage.setItem("windowPick", JSON.stringify(settings.windowPick));
 }
 
 function leftPercent(s) {
@@ -512,7 +531,7 @@ function loadColors() {
     raw = {};
   }
   const out = {};
-  for (const id of ORDER) {
+  for (const id of ALL_IDS) {
     const v = raw[id];
     if (typeof v === "string" && HEX.test(v)) out[id] = v.toLowerCase();
   }
@@ -573,7 +592,7 @@ function inkFor(accent, bg) {
 
 function applyColors() {
   const root = document.documentElement;
-  for (const id of ORDER) {
+  for (const id of ALL_IDS) {
     if (serviceColors[id]) root.style.setProperty(ACCENT_VAR[id], serviceColors[id]);
     else root.style.removeProperty(ACCENT_VAR[id]);
   }
@@ -609,7 +628,7 @@ function syncTrayColors() {
 }
 
 export {
-  REPO, ORDER, ACCENT_VAR, ACCENT_FALLBACK, accent, TILE_IMG, tileGlyph, TILE_BG,
+  REPO, ORDER, AG_SLOTS, ALL_IDS, brand, clearSlotHistory, ACCENT_VAR, ACCENT_FALLBACK, accent, TILE_IMG, tileGlyph, TILE_BG,
   PRESETS, HEX, CLI, LABEL, WEB_IDS, TAURI, PREVIEW, params, store, settings,
   THEMES, effectiveTheme, applyTheme, normalizeOpacity, applyOpacity,
   invoke, fitWindow, demoStatus, cap, hasNumbers, peakUsed, shown, headline,

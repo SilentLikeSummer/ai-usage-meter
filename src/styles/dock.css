@@ -104,6 +104,7 @@ html[data-theme="light"] .panel[data-view="dock"]:not(.settings-open) {
 }
 
 .view-dock {
+  width: 100%;
   padding: 0; animation: viewIn 0.28s var(--ease);
   /* A flex column, like the original panel: block siblings would collapse the
      pill's 16 px into the tray's 44 px and lift the whole dock too high. */
@@ -113,6 +114,20 @@ html[data-theme="light"] .panel[data-view="dock"]:not(.settings-open) {
   font-family: "Inter Dock", -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   line-height: normal;
 }
+
+.view-dock .dock-strip { width: 100%; }
+.wide-dock .views { width: 100%; min-width: 0; }
+.wide-dock .dock-strip {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dock-hair-2) transparent;
+  padding-bottom: 10px;
+}
+.wide-dock .dock-strip .dock, .wide-dock .dock-strip .names {
+  width: calc(var(--cells) * 146px + 36px);
+}
+.wide-dock .view-dock .cb-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
 /* The pill row above the tray: numbers on the left, the view switch beside
    it, both drawn as the same pill so the pair reads as one control. */
@@ -273,7 +288,7 @@ html[data-theme="light"] .panel[data-view="dock"]:not(.settings-open) {
 .view-dock .cell[data-id="codex"] .micro { color: var(--dock-micro-codex); }
 .view-dock .cell[data-id="claude"] .micro { color: var(--dock-micro-claude); }
 .view-dock .cell[data-id="grok"] .micro { color: var(--dock-micro-grok); }
-.view-dock .cell[data-id="antigravity"] .micro { color: var(--dock-micro-antigravity); }
+.view-dock .tile-antigravity + .micro { color: var(--dock-micro-antigravity); }
 .view-dock .cell[data-id="copilot"] .micro { color: var(--dock-micro-copilot); }
 
 /* A service with no numbers keeps its place: the mark faded, "--" where the

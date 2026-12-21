@@ -15,3 +15,8 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 # Antigravity keeps its Google sign-in in a VS Code-style SQLite file; read
 # only, never written. Bundled so every platform builds the same SQLite.
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+sha2 = "0.11"
+tempfile = "3"

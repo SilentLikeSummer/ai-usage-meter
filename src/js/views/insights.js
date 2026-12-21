@@ -25,6 +25,19 @@ function readDaily() {
   return {};
 }
 
+export function clearSlotDaily(id) {
+  const data = readDaily();
+  let changed = false;
+  for (const entry of Object.values(data)) {
+    for (const key of Object.keys(entry || {})) {
+      if (!key.startsWith(id + "/")) continue;
+      delete entry[key];
+      changed = true;
+    }
+  }
+  if (changed) localStorage.setItem(KEY, JSON.stringify(data));
+}
+
 export function recordDaily(rows, now = Date.now()) {
   if (!settings.daily) return;
   const days = week(now);
@@ -94,7 +107,8 @@ export function renderInsights() {
     .flatMap(s => s.windows.map(w => s.id + "/" + w.kind)));
   for (const day of days) {
     for (const key of Object.keys(data[day] || {})) {
-      if (ORDER.includes(key.split("/")[0])) keys.add(key);
+      const id = key.split("/")[0];
+      if (ORDER.includes(id) || store.agAccounts?.includes(id)) keys.add(key);
     }
   }
   const current = select.value;

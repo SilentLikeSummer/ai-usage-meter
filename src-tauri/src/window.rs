@@ -9,7 +9,7 @@ use crate::lock::lock;
 use crate::poller::now_ms;
 use crate::AppState;
 use ai_usage_core::providers::{ServiceStatus, State as SvcState};
-use ai_usage_core::{edge, providers, tray_icon};
+use ai_usage_core::{edge, tray_icon};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{
@@ -49,21 +49,13 @@ pub(crate) fn on_wayland() -> bool {
     is_wayland_env(session.as_deref(), display.as_deref())
 }
 
-/// Minimum seconds between automatic fetches, per provider.
-///
-/// Codex costs nothing to poll: its numbers are read from the session log the
-/// Codex CLI already wrote on this machine, not from the network. Every other
-/// provider is one request to a service whose endpoints were never meant for
-/// a poller, and Claude's usage endpoint rate-limits hardest — so they all
-/// wait five minutes (already five times the Codex interval), which keeps a
-/// row at most a few minutes behind without hammering anyone.
-
 // ----------------------------------------------------------------- tray
 
 /// What is left in the window the user picked for this service in the app
 /// (by default the binding one — least left), as the row and the dock show it.
 pub(crate) fn left_percent(s: &ServiceStatus, picks: &WindowPicks) -> Option<f64> {
-    if s.has_numbers() {
+    if s.has_numbers() && !(s.stale && ai_usage_core::providers::agy_accounts::IDS.contains(&s.id))
+    {
         s.binding_window(picks.get(s.id).map(String::as_str))
             .map(|w| (100.0 - w.used_percent).max(0.0))
     } else {
@@ -81,6 +73,7 @@ pub(crate) fn tooltip(status: &[ServiceStatus], picks: &WindowPicks) -> String {
         lines.push(match (s.state, left_percent(s, picks)) {
             (SvcState::Connected, Some(l)) => format!("{}  {:.0}% left", s.label, l),
             (SvcState::Mock, Some(l)) => format!("{}  {:.0}% left (demo)", s.label, l),
+            _ if s.stale => format!("{}  stale", s.label),
             (SvcState::NotConnected, _) => format!("{}  not connected", s.label),
             (SvcState::Expired, _) => format!("{}  login expired", s.label),
             (SvcState::Changed, _) => format!("{}  API changed", s.label),
@@ -97,17 +90,9 @@ pub(crate) fn update_tray(app: &AppHandle, status: &[ServiceStatus]) {
     // Three bars for the three services closest to running out; see
     // `tray_icon::pick_slots`.
     let picks = lock(&app.state::<AppState>().window_picks).clone();
-    let items: Vec<(&'static str, Option<f64>)> = providers::IDS
+    let items: Vec<_> = status
         .iter()
-        .map(|id| {
-            (
-                *id,
-                status
-                    .iter()
-                    .find(|s| s.id == *id)
-                    .and_then(|s| left_percent(s, &picks)),
-            )
-        })
+        .map(|s| (s.id, left_percent(s, &picks)))
         .collect();
     let ids = tray_icon::pick_slots(&items);
     let left: [Option<f64>; tray_icon::SLOTS] = std::array::from_fn(|i| {

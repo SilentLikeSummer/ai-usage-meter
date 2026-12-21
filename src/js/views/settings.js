@@ -2,11 +2,12 @@
 // the switches, each bound once here so the entry file stays a wiring diagram.
 
 import {
-  store, settings, ORDER, LABEL, PRESETS, serviceColors, effectiveColor,
+  store, settings, ORDER, AG_SLOTS, brand, clearSlotHistory, LABEL, PRESETS, serviceColors, effectiveColor,
   setColor, resetColor, resetAllColors, tileGlyph, esc, invoke, PREVIEW, applyTheme,
   normalizeOpacity, applyOpacity,
 } from "../state.js";
 import { t, syncLang } from "../i18n.js";
+import { clearSlotDaily } from "./insights.js";
 import {
   recording, beginShortcutRecording, cancelShortcutRecording, setShortcut,
   applyShortcut,
@@ -18,9 +19,9 @@ import { applyI18n, render, signIn, loadLogins, refresh } from "../../main.js";
 function renderColorRows() {
   const box = document.getElementById("color-rows");
   if (!box) return;
-  box.innerHTML = ORDER.map(
+  box.innerHTML = [...ORDER, ...(store.agAccounts || [])].map(
     (id) => `<div class="color-row" data-color="${id}">
-      <span class="tile ${id}">${tileGlyph(id)}</span>
+      <span class="tile ${brand(id)}">${tileGlyph(id)}</span>
       <span class="color-name">${esc(LABEL[id])}</span>
       <span class="color-hex" data-hex></span>
       <span class="presets">${PRESETS.map(
@@ -66,6 +67,76 @@ function renderAccounts() {
     b.textContent = t(on ? "signOut" : "signIn");
     b.title = on ? t("signOutTitle") : "";
   });
+  renderAntigravityAccounts();
+}
+
+let accountError = null;
+
+function renderAntigravityAccounts() {
+  const box = document.getElementById("ag-slots");
+  if (!box.childElementCount) {
+    box.innerHTML = AG_SLOTS.map(id => `<div class="setting acct">
+      <span class="acct-name"><span class="tile antigravity">${tileGlyph(id)}</span>
+        <b>${esc(LABEL[id])}</b></span>
+      <button class="pill" type="button" data-ag-slot="${id}" aria-describedby="ag-hint"></button>
+    </div>`).join("");
+  }
+  for (const b of box.querySelectorAll("[data-ag-slot]")) {
+    const id = b.dataset.agSlot;
+    const signedIn = store.agAccounts?.includes(id);
+    const pending = store.agPending === id;
+    const key = pending ? (signedIn ? "agSigningOut" : "agSigningIn")
+      : accountError && !store.agAccounts ? "agRetry" : signedIn ? "agSignOut" : "signIn";
+    b.textContent = t(key);
+    b.setAttribute("aria-label", LABEL[id] + " · " + t(key));
+    b.classList.toggle("on", !!signedIn);
+    b.disabled = PREVIEW || !!store.agPending || (!store.agAccounts && !accountError);
+  }
+  const error = document.getElementById("ag-error");
+  error.hidden = !accountError;
+  if (accountError) {
+    const { id, code } = accountError;
+    const messages = t("agErrors");
+    const message = Object.hasOwn(messages, code) ? messages[code] : messages.unavailable;
+    error.textContent = id ? LABEL[id] + " · " + message : message;
+  }
+  syncSettingsScroll();
+}
+
+// The native app owns these independent logins. Only slot ids cross the
+// bridge. Never render an unexpected CLI error or include it in a log.
+async function updateAntigravityAccounts(id, onChange) {
+  if (PREVIEW || store.agPending) return;
+  store.agPending = id || "list";
+  accountError = null;
+  renderAntigravityAccounts();
+  try {
+    const ids = id
+      ? await invoke(store.agAccounts.includes(id) ? "antigravity_disconnect" : "antigravity_login", { id })
+      : await invoke("antigravity_accounts");
+    if (!Array.isArray(ids)) throw new Error();
+    store.agAccounts = AG_SLOTS.filter(slot => ids.includes(slot));
+    if (id) {
+      try {
+        clearSlotHistory(id);
+        clearSlotDaily(id);
+      } catch (_) {
+        accountError = { id, code: "storage" };
+      }
+    }
+    renderColorRows();
+  } catch (code) {
+    if (!id && code === "unsupported_platform") {
+      document.getElementById("ag-accounts").hidden = true;
+      store.agAccounts = [];
+    } else {
+      accountError = { id, code: typeof code === "string" ? code : "unavailable" };
+    }
+  } finally {
+    store.agPending = null;
+    renderAntigravityAccounts();
+    onChange();
+  }
 }
 
 // -------------------------------------------------------- settings bindings
@@ -223,7 +294,12 @@ function bindColorRows() {
   document.getElementById("colors-reset-all").addEventListener("click", resetAllColors);
 }
 
-function bindAccounts() {
+function bindAccounts(onChange) {
+  document.getElementById("ag-slots").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-ag-slot]");
+    if (button) updateAntigravityAccounts(store.agAccounts ? button.dataset.agSlot : null, onChange);
+  });
+  updateAntigravityAccounts(null, onChange);
   document.querySelectorAll("[data-acct]").forEach((b) =>
     b.addEventListener("click", () => {
       const id = b.dataset.acct;

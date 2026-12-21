@@ -20,6 +20,18 @@
 
 </div>
 
+## Additional Antigravity accounts on macOS
+
+This branch keeps all five services and adds three optional Google sign-ins. [Build this branch](docs/guide.en.md) for this feature. The release and update links still point to the upstream project.
+
+1. Install a compatible [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) version 1.5.28 or later. Set `AGY_PATH` to its absolute executable path if needed.
+2. Open **Settings → Additional Antigravity accounts** and sign in to a different Google account for each number. Check the selected account in the browser.
+3. In Rings, hover over a countdown to see the reset time. Check the time of the last reading in Settings. Scroll horizontally in Dock to see more than five services.
+
+Each signed-in profile uses the official CLI to check quota every five minutes. Manual refreshes are limited to once per 20 seconds. No model prompts are sent. The original Antigravity row follows the local data source and can show the same allowance as a numbered row.
+
+The CLI stores each login in a separate local directory. The meter records an identity digest and checks it before and after quota reads. Isolation depends on the CLI version. Readings that fail verification are rejected. Signing out removes that local login and its usage history only. Google account grants and the original providers’ credential handling remain unchanged.
+
 ## Quick start
 
 1. Open **Assets** on the [latest release](https://github.com/TTNAN/ai-usage-meter/releases/latest) and choose an installer.

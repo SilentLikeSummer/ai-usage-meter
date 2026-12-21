@@ -2,6 +2,7 @@
 //! the numbers already on screen, and the low-quota notifications a fetch can
 //! raise. Nothing here touches a window except to redraw the tray icon.
 
+use crate::accounts::profile_ids;
 use crate::lock::lock;
 use crate::window::update_tray;
 use crate::AppState;
@@ -13,12 +14,7 @@ use tauri_plugin_notification::NotificationExt;
 
 /// Minimum seconds between automatic fetches, per provider.
 ///
-/// Codex costs nothing to poll: its numbers are read from the session log the
-/// Codex CLI already wrote on this machine, not from the network. Every other
-/// provider is one request to a service whose endpoints were never meant for
-/// a poller, and Claude's usage endpoint rate-limits hardest — so they all
-/// wait five minutes (already five times the Codex interval), which keeps a
-/// row at most a few minutes behind without hammering anyone.
+/// Independent profiles follow the regular five-minute Antigravity interval.
 pub(crate) fn poll_interval_secs(id: &str) -> i64 {
     match id {
         "codex" => 60,
@@ -72,12 +68,17 @@ pub(crate) fn fetch_due(state: &AppState, force: bool) -> Vec<ServiceStatus> {
             })
             .collect()
     };
-    if due.is_empty() {
-        return lock(&state.cache).clone();
-    }
 
     // Network calls happen outside the locks, in parallel.
     let fresh: Vec<ServiceStatus> = std::thread::scope(|s| {
+        // A browser sign-in can take minutes. Never wait on it to poll
+        // the original providers. Profile polling writes its own rows before
+        // releasing the gate, so a disconnect cannot race a late result.
+        if state.profiles.root.get().is_some_and(|root| root.exists())
+            || profile_ids().any(|id| lock(&state.cli).contains_key(id))
+        {
+            s.spawn(|| poll_profiles(state, force, now));
+        }
         let handles: Vec<_> = due
             .iter()
             .map(|id| s.spawn(move || providers::fetch_one(id)))
@@ -88,19 +89,56 @@ pub(crate) fn fetch_due(state: &AppState, force: bool) -> Vec<ServiceStatus> {
             .collect()
     });
 
-    {
-        let mut cli = lock(&state.cli);
-        let mut last = lock(&state.last_fetch);
-        for f in fresh {
-            last.insert(f.id, now);
-            let merged = {
-                let previous = cli.get(f.id);
-                fold_status(f, previous, now)
-            };
-            cli.insert(merged.id, merged);
-        }
+    for row in fresh {
+        store_reading(state, row, now);
     }
     rebuild_cache(state)
+}
+
+fn poll_profiles(state: &AppState, force: bool, now: i64) {
+    use providers::agy_accounts;
+    let Some(root) = state.profiles.root.get() else {
+        return;
+    };
+    let Ok(_guard) = state.profiles.gate.try_lock() else {
+        return;
+    };
+    let last = lock(&state.last_fetch);
+    let due: Vec<_> = profile_ids()
+        .filter(|id| {
+            let interval = if force {
+                MANUAL_FLOOR_SECS
+            } else {
+                poll_interval_secs(id)
+            };
+            last.get(id).is_none_or(|prev| now - prev >= interval)
+        })
+        .collect();
+    drop(last);
+    std::thread::scope(|s| {
+        for id in due {
+            s.spawn(move || match agy_accounts::fetch(root, id) {
+                Some(row) => store_reading(state, row, now),
+                None => forget_profile(state, id),
+            });
+        }
+    });
+}
+
+pub(crate) fn store_reading(state: &AppState, row: ServiceStatus, now: i64) {
+    let mut cli = lock(&state.cli);
+    lock(&state.last_fetch).insert(row.id, now);
+    let previous = cli.get(row.id);
+    let merged = fold_status(row, previous, now);
+    cli.insert(merged.id, merged);
+}
+
+/// Unbinding a profile must also clear its old notification and display choices.
+pub(crate) fn forget_profile(state: &AppState, id: &str) {
+    lock(&state.cli).remove(id);
+    lock(&state.last_fetch).remove(id);
+    lock(&state.window_picks).remove(id);
+    lock(&state.alerts).forget(id);
 }
 
 /// How long a failed poll may keep showing the numbers from before it.
@@ -164,16 +202,16 @@ pub(crate) fn rebuild_cache(state: &AppState) -> Vec<ServiceStatus> {
     let cli = lock(&state.cli);
     let web = lock(&state.web);
     let merged: Vec<ServiceStatus> = providers::IDS
-        .iter()
+        .into_iter()
+        .chain(profile_ids())
         .filter_map(|id| pick(cli.get(id), web.get(id)))
         .collect();
-    drop((cli, web));
     let mut cache = lock(&state.cache);
     *cache = merged;
     cache.clone()
 }
 
-/// A web report just landed: refresh what the tray and popover show.
+/// A web report or profile binding changed. Rebuild from the latest rows.
 pub(crate) fn apply_web_results(app: &AppHandle) {
     let state: State<AppState> = app.state();
     let status = rebuild_cache(&state);
@@ -311,5 +349,53 @@ mod tests {
             fold_status(status(SvcState::Changed, None, 200), Some(&expired), 200).state,
             SvcState::Changed
         );
+    }
+
+    #[test]
+    fn extra_profiles_keep_separate_snapshots_and_bindings() {
+        let state = AppState::default();
+        for id in ["ag3", "ag1", "antigravity", "ag2", "codex"] {
+            let mut sample = status(SvcState::Connected, None, 100);
+            sample.id = id;
+            lock(&state.cli).insert(id, sample);
+            lock(&state.last_fetch).insert(id, 100);
+            lock(&state.window_picks).insert(id.into(), "ag_gemini_weekly".into());
+        }
+        let ids = || {
+            rebuild_cache(&state)
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(), ["codex", "antigravity", "ag1", "ag2", "ag3"]);
+        let mut offline = status(SvcState::Unavailable, None, 120);
+        offline.id = "ag2";
+        store_reading(&state, offline, 120);
+        let cached = rebuild_cache(&state);
+        assert_eq!(
+            cached
+                .iter()
+                .filter(|s| s.stale)
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            ["ag2"]
+        );
+        assert!(crate::window::tooltip(&cached, &Default::default()).contains("stale"));
+        forget_profile(&state, "ag2");
+        assert_eq!(ids(), ["codex", "antigravity", "ag1", "ag3"]);
+        assert!(!lock(&state.last_fetch).contains_key("ag2"));
+        assert!(lock(&state.last_fetch).contains_key("ag1"));
+        assert!(!lock(&state.window_picks).contains_key("ag2"));
+        assert!(lock(&state.window_picks).contains_key("ag3"));
+
+        // A removed login must not leave a live-looking reading in the tray.
+        let absent = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("meter-missing-{}", std::process::id()));
+        assert!(!absent.exists());
+        state.profiles.root.set(absent).unwrap();
+        poll_profiles(&state, false, 500);
+        assert_eq!(ids(), ["codex", "antigravity"]);
     }
 }

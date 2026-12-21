@@ -177,7 +177,8 @@ test.describe("global shortcut recorder", () => {
     await page.keyboard.press("k");
     await page.keyboard.up("Shift");
     await page.keyboard.up("Control");
-    await expect(page.locator("#sc-custom")).toHaveText(/^Ctrl\+Shift\+K$/);
+    const mac = await page.evaluate(() => navigator.platform.startsWith("Mac"));
+    await expect(page.locator("#sc-custom")).toHaveText(mac ? "⌃⇧K" : "Ctrl+Shift+K");
   });
 
   test("Escape cancels without overwriting", async ({ page }) => {
@@ -357,6 +358,13 @@ const TAURI_STUB = `(() => {
         if (cmd === "get_status") return [];
         if (cmd === "edge_state") return { edge: "none", hidden: false };
         if (cmd === "web_logins") return [];
+        if (cmd === "antigravity_accounts") {
+          if (window.__AG_ERROR__) throw window.__AG_ERROR__;
+          return window.__AG_IDS__ || [];
+        }
+        if (cmd === "antigravity_login" || cmd === "antigravity_disconnect") {
+          return new Promise((resolve, reject) => { window.__AG_ACTION__ = { resolve, reject }; });
+        }
         return null;
       },
     },
@@ -417,6 +425,110 @@ test.describe("the web-logins event", () => {
     await expect(claude).toHaveText(/^(Sign in|登录)$/);
 
     expect(errors, "console and page errors").toEqual([]);
+  });
+});
+
+test.describe("independent Antigravity accounts", () => {
+  const button = id => '[data-ag-slot="' + id + '"]';
+  const row = id => '#services .svc.' + id;
+  const reading = (id, usedPercent, delay) => ({
+    id, label: id.startsWith("ag") ? "Antigravity " + id.slice(2) : id,
+    state: "connected", source: "agy", fetchedAt: NOW / 1000, plan: "Pro",
+    windows: [
+      { kind: "ag_gemini_5h", usedPercent, resetsAt: NOW / 1000 + delay },
+      { kind: "ag_gemini_weekly", usedPercent: 5, resetsAt: NOW / 1000 + 86400 },
+    ],
+  });
+  const originals = ["claude", "codex", "grok", "antigravity", "copilot"]
+    .map(id => reading(id, 12, 900));
+  const extra = [reading("ag1", 26, 3600), reading("ag2", 68, 7200), reading("ag3", 95, 10800)];
+
+  async function open(page, accounts) {
+    await page.addInitScript(TAURI_STUB);
+    await page.addInitScript(ids => { window.__AG_IDS__ = ids; }, accounts);
+    await page.goto(url("/?lang=zh"));
+    await page.waitForFunction(() => window.__TAURI_EVENTS__?.usage?.length);
+    expect(await emit(page, "usage", originals.concat(extra))).toBeNull();
+  }
+
+  test("unsupported platforms retain the original settings", async ({ page }) => {
+    await page.addInitScript(() => { window.__AG_ERROR__ = "unsupported_platform"; });
+    await open(page, []);
+    await page.click("#settings-btn");
+    await expect(page.locator("#ag-accounts")).toBeHidden();
+    await expect(page.locator("#accounts [data-acct]")).toHaveCount(2);
+    await expect(page.locator("#services .svc")).toHaveCount(5);
+  });
+
+  test("empty slots stay hidden, login is serialized and errors are localized", async ({ page }) => {
+    await open(page, []);
+    await expect(page.locator("#services .svc")).toHaveCount(5);
+    await expect(page.locator("#dock .cell")).toHaveCount(5);
+    await page.click("#settings-btn");
+    await expect(page.locator("[data-ag-slot]")).toHaveCount(3);
+    await expect(page.locator("#ag-accounts")).toContainText("1.5.28");
+    await page.click(button("ag2"));
+    await expect(page.locator(button("ag1"))).toBeDisabled();
+    await expect(page.locator(button("ag2"))).toContainText("登录中");
+    await expect(page.locator(button("ag3"))).toBeDisabled();
+    expect(await page.evaluate(() => window.__CALLS__.filter(c => c.cmd === "antigravity_login")))
+      .toEqual([{ cmd: "antigravity_login", args: { id: "ag2" } }]);
+    await page.evaluate(() => window.__AG_ACTION__.reject("isolation_failed"));
+    await expect(page.locator("#ag-accounts [role=alert]")).toContainText("隔离");
+    await expect(page.locator(button("ag1"))).toBeEnabled();
+    await page.click(button("ag2"));
+    await page.evaluate(() => window.__AG_ACTION__.reject("untrusted backend detail"));
+    await expect(page.locator("#ag-accounts [role=alert]")).not.toContainText("untrusted");
+    await page.click(button("ag2"));
+    // The usage event may arrive before the command promise settles.
+    await emit(page, "usage", originals.concat(extra[1]));
+    await page.evaluate(() => window.__AG_ACTION__.resolve(["ag2"]));
+    await expect(page.locator(button("ag2"))).toHaveText("退出登录");
+    await page.click("#back");
+    await expect(page.locator("#services .svc")).toHaveCount(6);
+    await expect(page.locator(row("ag2") + " .svc-value")).toContainText("32%");
+  });
+
+  test("independent quotas, resets, picks and history survive another slot signing out", async ({ page }) => {
+    await open(page, ["ag1", "ag2", "ag3"]);
+    await expect(page.locator("#services .svc")).toHaveCount(8);
+    await expect(page.locator("#rings [data-ring]")).toHaveCount(8);
+    await expect(page.locator(row("ag1") + " .svc-value")).toContainText("74%");
+    await expect(page.locator(row("ag2") + " .win-reset").first()).toContainText("2 小时");
+    await expect(page.locator(row("ag3") + " .win-reset").first()).toContainText("3 小时");
+    await expect(page.locator("#hero-copy")).toContainText("Antigravity 3");
+    for (const id of ["ag1", "ag2"]) await page.click(row(id) + " .win-tag");
+    await page.click('.bottom [data-view="dock"]');
+    await expect(page.locator("#dock .cell")).toHaveCount(8);
+    await expect(page.locator('#dock .cell[data-id="ag3"] .num')).toHaveText("5");
+    expect(await page.locator("#panel").evaluate(el => el.offsetWidth)).toBeLessThanOrEqual(900);
+    expect(await page.locator(".dock-strip").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(await page.locator("#panel").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.click('#dock-logins [data-login="ag2"]');
+    expect(await page.locator("#panel").evaluate(el => el.offsetHeight)).toBeLessThanOrEqual(900);
+    expect(await page.locator(".settings-body").evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    await page.click("#insights summary");
+    await page.locator("#save-daily").check();
+    await page.click(button("ag2"));
+    expect(await page.evaluate(() => window.__CALLS__.filter(c => c.cmd === "antigravity_disconnect")))
+      .toEqual([{ cmd: "antigravity_disconnect", args: { id: "ag2" } }]);
+    await page.evaluate(() => window.__AG_ACTION__.resolve(["ag1", "ag3"]));
+    await expect(page.locator(button("ag2"))).toHaveText("登录");
+    // A delayed response must not reinstate the removed slot.
+    await emit(page, "usage", originals.concat(extra));
+    await expect(page.locator("#dock .cell")).toHaveCount(7);
+    await expect(page.locator(row("ag2"))).toHaveCount(0);
+    const data = await page.evaluate(() => ({
+      history: JSON.parse(localStorage.usageHistory),
+      daily: Object.values(JSON.parse(localStorage.quotaDailyMinima))[0],
+      picks: JSON.parse(localStorage.windowPick),
+    }));
+    for (const group of [data.history, data.daily]) {
+      expect(group["ag1/ag_gemini_5h"]).toBeDefined();
+      expect(group["ag2/ag_gemini_5h"]).toBeUndefined();
+      expect(group["antigravity/ag_gemini_5h"]).toBeDefined();
+    }
+    expect(data.picks).toEqual({ ag1: "ag_gemini_5h" });
   });
 });
 

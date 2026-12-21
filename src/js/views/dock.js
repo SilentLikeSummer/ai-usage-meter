@@ -3,7 +3,7 @@
 // quiet controls. The window is exactly as wide as its tiles.
 
 import {
-  store, settings, LABEL, WEB_IDS, TILE_BG, TILE_IMG, inkFor, serviceColors, hasNumbers,
+  store, settings, AG_SLOTS, brand, LABEL, WEB_IDS, TILE_BG, tileGlyph, inkFor, serviceColors, hasNumbers,
   peakUsed, tightest, fmtAgo, shown, headline, esc, sparkline, etaSeconds, fitWindow, invoke,
   PREVIEW, setColor, resetColor, resetAllColors, windowTag, cycleWindow,
 } from "../state.js";
@@ -19,6 +19,7 @@ import { getUpdate, updateUrl } from "../update.js";
 // the original's too: ChatGPT, Claude, Grok, Antigravity, Copilot.
 
 const DOCK_ORDER = ["codex", "claude", "grok", "antigravity", "copilot"];
+const dockIds = () => [...DOCK_ORDER, ...AG_SLOTS];
 const DOCK_TILE = {
   codex: "tile-chatgpt",
   claude: "tile-claude",
@@ -47,9 +48,10 @@ const MIN_W = 300;
 function dockRows() {
   if (!store.status.length)
     return DOCK_ORDER.map((id) => ({ id, label: LABEL[id], state: "loading", windows: [] }));
+  const order = dockIds();
   return visibleRows()
     .slice()
-    .sort((a, b) => DOCK_ORDER.indexOf(a.id) - DOCK_ORDER.indexOf(b.id));
+    .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
 }
 
 function dockLabel(s) {
@@ -68,11 +70,6 @@ function etaShort(secs) {
   const h = Math.floor(total / 60);
   const m = total % 60;
   return h ? `~${h}h${String(m).padStart(2, "0")}m` : `~${m}m`;
-}
-
-/** The mark: a masked glyph, or Antigravity's own full-colour arch. */
-function dockMark(id) {
-  return TILE_IMG[id] ? `<img src="${TILE_IMG[id]}" alt="">` : "<i></i>";
 }
 
 /** Under the squircle, on the tray: the trend line and the ETA, or nothing. */
@@ -102,13 +99,13 @@ function dockCell(s) {
     : hiddenLow ? (t("winShort")[risk.kind] || risk.kind) + " · " +
       Math.round(100 - risk.usedPercent) + "% " + t("left") : "";
   const inner = live
-    ? `<div class="mark">${dockMark(s.id)}</div>
+    ? `<div class="mark">${tileGlyph(s.id)}</div>
        <div class="pct-line"><span class="num">${value}</span><span class="pct-sign">%</span>${tag}</div>
        <div class="bar"><i style="width:${value}%"></i></div>
        ${s.stale ? `<div class="reset long" data-age="${s.fetchedAt}">${esc(fmtAgo(s.fetchedAt))}</div>`
          : notice ? `<div class="reset long">${esc(notice)}</div>`
          : `<div class="reset${dockReset(w.resetsAt).length > 12 ? " long" : ""}" data-reset="${w.resetsAt ?? ""}" data-reset-fmt="timer">${esc(dockReset(w.resetsAt))}</div>`}`
-    : `<div class="mark">${dockMark(s.id)}</div>
+    : `<div class="mark">${tileGlyph(s.id)}</div>
        <div class="pct-line"><span class="num">--</span>${tag}</div>
        <div class="bar"><i style="width:0%"></i></div>
        <div class="reset">${esc(
@@ -130,7 +127,7 @@ function dockCell(s) {
   // here as it does in the popover.
   const title = s.note ? ` title="${esc(s.note)}"` : "";
   return `<div class="cell${s.stale ? " stale" : ""}${notice ? " caution" : ""}${live ? "" : " off"}" data-id="${s.id}"${title}>
-    <div class="tile ${DOCK_TILE[s.id]}${live ? "" : " off"}"${a11y}>${inner}</div>
+    <div class="tile ${DOCK_TILE[brand(s.id)]}${live ? "" : " off"}"${a11y}>${inner}</div>
     <div class="micro">${winTag}${trend ? `<span class="micro-trend" title="${esc(dockTrendTitle(s))}">${trend}</span>` : ""}</div>
   </div>`;
 }
@@ -217,7 +214,7 @@ function renderDockColorbar() {
 function syncDockColorbar() {
   document.querySelectorAll("#cb-grid .cb-item").forEach((item) => {
     const id = item.dataset.color;
-    const hex = serviceColors[id] || DOCK_ACCENT[id] || "#9a9aa2";
+    const hex = serviceColors[id] || DOCK_ACCENT[brand(id)] || "#9a9aa2";
     item.querySelector("[data-hex]").textContent = hex.toUpperCase();
     item.querySelector(".cb-swatch").style.setProperty("--sw", hex);
     const input = item.querySelector("[data-color-input]");
@@ -230,12 +227,12 @@ function syncDockColorbar() {
 
 /** Paint a picked colour onto its squircle, through the contrast-safe ink. */
 function syncDockColors() {
-  for (const id of DOCK_ORDER) {
+  for (const id of dockIds()) {
     const cell = document.querySelector(`#dock .cell[data-id="${id}"]`);
     if (!cell) continue;
     const pick = serviceColors[id];
     cell.classList.toggle("custom", !!pick);
-    if (pick) cell.style.setProperty("--ink", inkFor(pick, TILE_BG[id]));
+    if (pick) cell.style.setProperty("--ink", inkFor(pick, TILE_BG[brand(id)]));
     else cell.style.removeProperty("--ink");
   }
 }
@@ -244,7 +241,11 @@ function syncDockColors() {
 function syncDockWidth() {
   const panel = document.getElementById("panel");
   if (!panel) return;
-  const n = Math.max(1, Number(panel.dataset.count || DOCK_ORDER.length));
+  const count = Number(panel.dataset.count || DOCK_ORDER.length);
+  // The native window is capped at 900 px. Keep names and tiles together
+  // in a scrollable strip when extra accounts would exceed that width.
+  const n = Math.max(1, Math.min(count, DOCK_ORDER.length));
+  panel.classList.toggle("wide-dock", count > DOCK_ORDER.length);
   if (settings.view !== "dock" || panel.classList.contains("settings-open")) {
     panel.style.width = "";
     return;

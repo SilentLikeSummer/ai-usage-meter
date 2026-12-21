@@ -178,6 +178,12 @@ impl Alerts {
         out
     }
 
+    /// A different account can be bound to the same profile later.
+    pub fn forget(&mut self, id: &str) {
+        self.seen.retain(|key| key.id != id);
+        self.waiting.retain(|(service, _), _| service != id);
+    }
+
     /// Forget everything — used when the user switches alerts back on, so the
     /// window they are in can speak once more.
     pub fn clear(&mut self) {
@@ -324,6 +330,19 @@ mod tests {
             left,
             resets_at,
         }
+    }
+
+    #[test]
+    fn replacing_one_profile_keeps_the_other_alerts() {
+        let mut alerts = Alerts::default();
+        alerts.configure(15, true);
+        let low = ["ag1", "ag2"].map(|id| reading(id, "ag_gemini_5h", 10.0, Some(500)));
+        assert_eq!(alerts.due(100, &low, EN).len(), 2);
+        alerts.forget("ag1");
+        assert_eq!(alerts.due(150, &low, EN).len(), 1);
+        alerts.forget("ag1");
+        let full = ["ag1", "ag2"].map(|id| reading(id, "ag_gemini_5h", 95.0, Some(800)));
+        assert_eq!(alerts.due(510, &full, EN).len(), 1);
     }
 
     #[test]

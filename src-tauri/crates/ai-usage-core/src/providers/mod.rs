@@ -423,6 +423,7 @@ fn kind_for_seconds(secs: Option<i64>, fallback: &'static str) -> &'static str {
 // Each service lives in its own module. Everything they share — the data
 // model, HTTP and credential-file helpers — stays here.
 
+pub mod agy_accounts;
 mod antigravity;
 mod claude;
 mod codex;

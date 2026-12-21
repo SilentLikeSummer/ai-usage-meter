@@ -473,7 +473,7 @@ const AGY_TIMEOUT: Duration = Duration::from_secs(8);
 /// especially), so the official installer's own directories are tried too:
 /// `~/.local/bin/agy` (macOS / Linux), `%LOCALAPPDATA%\agy\bin\agy.exe`
 /// (Windows), and the Homebrew cask's links. `$AGY_PATH` overrides all.
-fn agy_candidates() -> Vec<String> {
+pub(super) fn agy_candidates() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if let Some(p) = env_nonempty("AGY_PATH") {
         out.push(p);
@@ -532,7 +532,7 @@ fn fetch_from_agy(base: ServiceStatus) -> Option<ServiceStatus> {
 
 /// `agy usage --json` stdout → the pool windows and, when it names one, the
 /// plan. Tolerates stray lines around the JSON object.
-fn parse_agy_usage(stdout: &str) -> Option<(Vec<UsageWindow>, Option<String>)> {
+pub(super) fn parse_agy_usage(stdout: &str) -> Option<(Vec<UsageWindow>, Option<String>)> {
     let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok().or_else(|| {
         let start = stdout.find('{')?;
         let end = stdout.rfind('}')?;
